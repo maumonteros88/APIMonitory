@@ -338,7 +338,7 @@ No server access is needed. Notes:
 | Change | What to do on the server |
 |---|---|
 | `DATABASE_URL`, `API_TOKEN`, `APP_TIMEZONE` | Re-run `setup-iis.ps1` (section 3) |
-| Any other pool environment variable | Add it to the pool by hand (IIS Manager, Configuration Editor, `applicationPools`) |
+| Any other pool environment variable (for example `SLACK_WEBHOOK_URL`) | Add it to the pool by hand (IIS Manager, Configuration Editor, `applicationPools`), then recycle the pool |
 | `web.config` | Copy it into `<root>\web\`, then run `keepalive.ps1 -HostName <host>` (section 6) |
 | Scripts in `deploy/iis` | Copy the bundle (below), then re-run `setup-autoupdate.ps1` |
 

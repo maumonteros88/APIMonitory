@@ -80,16 +80,19 @@ type MonitorLabels struct {
 	Environment string // "dev", "qa", "prepro", "prod", or "" for none (stored as NULL)
 }
 
-// CreateMonitor inserts a new monitor in the pending state.
-func (s *Store) CreateMonitor(ctx context.Context, name, description, url string, labels MonitorLabels) (db.Monitor, error) {
+// CreateMonitor inserts a new monitor in the pending state. alertsEnabled is
+// explicit (not a MonitorLabels field, which only organizes the dashboard):
+// Go's zero value is false, which would silently mute a new monitor.
+func (s *Store) CreateMonitor(ctx context.Context, name, description, url string, labels MonitorLabels, alertsEnabled bool) (db.Monitor, error) {
 	return s.queries.CreateMonitor(ctx, db.CreateMonitorParams{
-		Name:        name,
-		Description: description,
-		Url:         url,
-		Service:     optionalText(labels.Service),
-		Company:     optionalText(labels.Company),
-		Kind:        labels.Kind,
-		Environment: optionalText(labels.Environment),
+		Name:          name,
+		Description:   description,
+		Url:           url,
+		Service:       optionalText(labels.Service),
+		Company:       optionalText(labels.Company),
+		Kind:          labels.Kind,
+		Environment:   optionalText(labels.Environment),
+		AlertsEnabled: alertsEnabled,
 	})
 }
 
@@ -107,19 +110,21 @@ func (s *Store) GetMonitor(ctx context.Context, id uuid.UUID) (db.Monitor, error
 	return m, err
 }
 
-// UpdateMonitorDetails replaces a monitor's name, description and labels.
+// UpdateMonitorDetails replaces a monitor's name, description, labels and
+// alerts flag.
 // Its URL is intentionally not editable here: changing the probe target is a
 // bigger behavioral change than a rename and isn't part of this operation.
 // Returns ErrNotFound if no monitor with that id exists.
-func (s *Store) UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels MonitorLabels) (db.Monitor, error) {
+func (s *Store) UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels MonitorLabels, alertsEnabled bool) (db.Monitor, error) {
 	m, err := s.queries.UpdateMonitorDetails(ctx, db.UpdateMonitorDetailsParams{
-		ID:          id,
-		Name:        name,
-		Description: description,
-		Service:     optionalText(labels.Service),
-		Company:     optionalText(labels.Company),
-		Kind:        labels.Kind,
-		Environment: optionalText(labels.Environment),
+		ID:            id,
+		Name:          name,
+		Description:   description,
+		Service:       optionalText(labels.Service),
+		Company:       optionalText(labels.Company),
+		Kind:          labels.Kind,
+		Environment:   optionalText(labels.Environment),
+		AlertsEnabled: alertsEnabled,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.Monitor{}, ErrNotFound

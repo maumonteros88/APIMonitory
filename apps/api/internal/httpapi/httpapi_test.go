@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -52,8 +53,8 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{monitors: map[uuid.UUID]db.Monitor{}}
 }
 
-func (f *fakeStore) CreateMonitor(_ context.Context, name, description, url string, labels store.MonitorLabels) (db.Monitor, error) {
-	m := db.Monitor{ID: uuid.New(), Name: name, Description: description, Url: url, Status: "pending"}
+func (f *fakeStore) CreateMonitor(_ context.Context, name, description, url string, labels store.MonitorLabels, alertsEnabled bool) (db.Monitor, error) {
+	m := db.Monitor{ID: uuid.New(), Name: name, Description: description, Url: url, Status: "pending", AlertsEnabled: alertsEnabled}
 	setLabels(&m, labels)
 	f.monitors[m.ID] = m
 	return m, nil
@@ -88,13 +89,14 @@ func (f *fakeStore) GetMonitor(_ context.Context, id uuid.UUID) (db.Monitor, err
 	return m, nil
 }
 
-func (f *fakeStore) UpdateMonitorDetails(_ context.Context, id uuid.UUID, name, description string, labels store.MonitorLabels) (db.Monitor, error) {
+func (f *fakeStore) UpdateMonitorDetails(_ context.Context, id uuid.UUID, name, description string, labels store.MonitorLabels, alertsEnabled bool) (db.Monitor, error) {
 	m, ok := f.monitors[id]
 	if !ok {
 		return db.Monitor{}, store.ErrNotFound
 	}
 	m.Name = name
 	m.Description = description
+	m.AlertsEnabled = alertsEnabled
 	setLabels(&m, labels)
 	f.monitors[id] = m
 	return m, nil
@@ -165,7 +167,7 @@ func (f *fakeStore) ListCheckBuckets(_ context.Context, ids []uuid.UUID, from, t
 type fakeScheduler struct{}
 
 func (fakeScheduler) RunManualCheck(_ context.Context, id uuid.UUID) (db.Monitor, error) {
-	return db.Monitor{ID: id, Status: "pending"}, nil
+	return db.Monitor{ID: id, Status: "pending", AlertsEnabled: true}, nil
 }
 
 func (fakeScheduler) IsChecking(uuid.UUID) bool { return false }
@@ -371,7 +373,7 @@ func TestUpdateMonitor_Company(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newFakeStore()
 			created, _ := s.CreateMonitor(context.Background(), "Pagos Web", "", "https://example.com",
-				store.MonitorLabels{Service: "Pagos", Company: "Empresa A", Kind: "front", Environment: "prod"})
+				store.MonitorLabels{Service: "Pagos", Company: "Empresa A", Kind: "front", Environment: "prod"}, true)
 			mux := newTestMux(s)
 
 			rec := httptest.NewRecorder()
@@ -439,10 +441,10 @@ func TestAssignServiceCompany(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newFakeStore()
 			labels := store.MonitorLabels{Service: "Pagos", Company: "Empresa A", Kind: "api"}
-			a, _ := s.CreateMonitor(context.Background(), "Pagos API", "", "https://example.com", labels)
-			b, _ := s.CreateMonitor(context.Background(), "Pagos Web", "", "https://example.com", labels)
+			a, _ := s.CreateMonitor(context.Background(), "Pagos API", "", "https://example.com", labels, true)
+			b, _ := s.CreateMonitor(context.Background(), "Pagos Web", "", "https://example.com", labels, true)
 			other, _ := s.CreateMonitor(context.Background(), "Backoffice API", "", "https://example.com",
-				store.MonitorLabels{Service: "Backoffice", Company: "Empresa A", Kind: "api"})
+				store.MonitorLabels{Service: "Backoffice", Company: "Empresa A", Kind: "api"}, true)
 			mux := newTestMux(s)
 
 			rec := httptest.NewRecorder()
@@ -580,7 +582,7 @@ func TestUpdateMonitor_Labels(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newFakeStore()
 			created, _ := s.CreateMonitor(context.Background(), "Pagos Web", "", "https://example.com",
-				store.MonitorLabels{Service: "Pagos", Kind: "front", Environment: "prod"})
+				store.MonitorLabels{Service: "Pagos", Kind: "front", Environment: "prod"}, true)
 			mux := newTestMux(s)
 
 			rec := httptest.NewRecorder()
@@ -638,7 +640,7 @@ func TestDeleteMonitor_InvalidID(t *testing.T) {
 
 func TestDeleteMonitor_Success(t *testing.T) {
 	s := newFakeStore()
-	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels)
+	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true)
 	mux := New(s, fakeScheduler{}, context.Background(), time.Minute, time.UTC, testToken, events.NewHub(), time.Millisecond*20, testMaxGap, testCommit, testBuild)
 
 	req := authedRequest(http.MethodDelete, "/api/monitors/"+created.ID.String(), nil)
@@ -652,7 +654,7 @@ func TestDeleteMonitor_Success(t *testing.T) {
 
 func TestUpdateMonitor_Success(t *testing.T) {
 	s := newFakeStore()
-	created, _ := s.CreateMonitor(context.Background(), "My API", "old desc", "https://example.com", defaultLabels)
+	created, _ := s.CreateMonitor(context.Background(), "My API", "old desc", "https://example.com", defaultLabels, true)
 	mux := New(s, fakeScheduler{}, context.Background(), time.Minute, time.UTC, testToken, events.NewHub(), time.Millisecond*20, testMaxGap, testCommit, testBuild)
 
 	req := authedRequest(
@@ -677,7 +679,7 @@ func TestUpdateMonitor_Success(t *testing.T) {
 
 func TestUpdateMonitor_EmptyName(t *testing.T) {
 	s := newFakeStore()
-	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels)
+	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true)
 	mux := New(s, fakeScheduler{}, context.Background(), time.Minute, time.UTC, testToken, events.NewHub(), time.Millisecond*20, testMaxGap, testCommit, testBuild)
 
 	req := authedRequest(
@@ -723,7 +725,7 @@ func TestUpdateMonitor_InvalidID(t *testing.T) {
 
 func TestListMonitors_IncludesCommit(t *testing.T) {
 	s := newFakeStore()
-	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels)
+	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true)
 	m := s.monitors[created.ID]
 	m.LastCommit = pgtype.Text{String: "abc1234", Valid: true}
 	s.monitors[created.ID] = m
@@ -745,8 +747,8 @@ func TestListMonitors_IncludesCommit(t *testing.T) {
 func TestListMonitors_IncludesLabels(t *testing.T) {
 	s := newFakeStore()
 	labeled, _ := s.CreateMonitor(context.Background(), "Pagos API", "", "https://example.com",
-		store.MonitorLabels{Service: "Pagos", Kind: "api", Environment: "qa"})
-	bare, _ := s.CreateMonitor(context.Background(), "Ejemplo", "", "https://example.org", defaultLabels)
+		store.MonitorLabels{Service: "Pagos", Kind: "api", Environment: "qa"}, true)
+	bare, _ := s.CreateMonitor(context.Background(), "Ejemplo", "", "https://example.org", defaultLabels, true)
 	mux := newTestMux(s)
 
 	rec := httptest.NewRecorder()
@@ -784,8 +786,8 @@ func TestListMonitors_IncludesLabels(t *testing.T) {
 // monitor's stats to another.
 func TestListMonitors_GroupsStatsPerMonitor(t *testing.T) {
 	s := newFakeStore()
-	a1, _ := s.CreateMonitor(context.Background(), "API A", "", "https://a.example.com", defaultLabels)
-	a2, _ := s.CreateMonitor(context.Background(), "API B", "", "https://b.example.com", defaultLabels)
+	a1, _ := s.CreateMonitor(context.Background(), "API A", "", "https://a.example.com", defaultLabels, true)
+	a2, _ := s.CreateMonitor(context.Background(), "API B", "", "https://b.example.com", defaultLabels, true)
 
 	today := pgtype.Date{Time: time.Now().UTC(), Valid: true}
 	s.allDailyStats = []db.DailyStat{
@@ -934,7 +936,7 @@ func TestHealthz_DoesNotRequireToken(t *testing.T) {
 
 func TestListMonitors_NoHistoryParamDefaultsToFull(t *testing.T) {
 	s := newFakeStore()
-	if _, err := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels); err != nil {
+	if _, err := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true); err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
 	mux := newTestMux(s)
@@ -975,7 +977,7 @@ func TestListMonitors_InvalidHistory(t *testing.T) {
 // to infer full vs. recent from the array length.
 func TestListMonitors_HistoryRecent(t *testing.T) {
 	s := newFakeStore()
-	created, err := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels)
+	created, err := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true)
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
@@ -1035,7 +1037,7 @@ func TestBuildMonitorResponseFromStats_TrimToRecentHistory_CutsInART(t *testing.
 	// 2026-09-26 22:30 ART == 2026-09-27 01:30 UTC.
 	today := time.Date(2026, 9, 26, 22, 30, 0, 0, loc)
 
-	mr := buildMonitorResponseFromStats(db.Monitor{ID: uuid.New(), Status: "up"}, defaultHistoryDays, today, nil, false)
+	mr := buildMonitorResponseFromStats(db.Monitor{ID: uuid.New(), Status: "up", AlertsEnabled: true}, defaultHistoryDays, today, nil, false)
 	trimmed := trimToRecentHistory(mr)
 
 	if len(trimmed.History) != recentHistoryDays {
@@ -1045,6 +1047,133 @@ func TestBuildMonitorResponseFromStats_TrimToRecentHistory_CutsInART(t *testing.
 	for i, want := range wantDates {
 		if trimmed.History[i].Date != want {
 			t.Errorf("History[%d].Date = %q, want %q (never 2026-09-27)", i, trimmed.History[i].Date, want)
+		}
+	}
+}
+
+// alertsEnabledJSON returns the raw JSON value of a monitor payload's
+// alertsEnabled key, so tests can tell a missing key from false.
+func alertsEnabledJSON(t *testing.T, data []byte) string {
+	t.Helper()
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("decode monitor payload: %v", err)
+	}
+	v, ok := raw["alertsEnabled"]
+	if !ok {
+		t.Fatalf("monitor payload has no \"alertsEnabled\" key: %s", data)
+	}
+	return string(v)
+}
+
+func TestCreateMonitor_AlertsEnabled(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"absent defaults to true", `{"name":"My API","url":"https://example.com"}`, "true"},
+		{"null defaults to true", `{"name":"My API","url":"https://example.com","alertsEnabled":null}`, "true"},
+		{"explicit true", `{"name":"My API","url":"https://example.com","alertsEnabled":true}`, "true"},
+		{"explicit false", `{"name":"My API","url":"https://example.com","alertsEnabled":false}`, "false"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newFakeStore()
+			rec := httptest.NewRecorder()
+			newTestMux(s).ServeHTTP(rec, authedRequest(http.MethodPost, "/api/monitors", strings.NewReader(tt.body)))
+
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want 201, body=%s", rec.Code, rec.Body.String())
+			}
+			if got := alertsEnabledJSON(t, rec.Body.Bytes()); got != tt.want {
+				t.Errorf("response alertsEnabled = %s, want %s", got, tt.want)
+			}
+			for _, m := range s.monitors {
+				if m.AlertsEnabled != (tt.want == "true") {
+					t.Errorf("stored AlertsEnabled = %v, want %s", m.AlertsEnabled, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestUpdateMonitor_AlertsEnabled(t *testing.T) {
+	patch := func(t *testing.T, s *fakeStore, id uuid.UUID, body string) json.RawMessage {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		newTestMux(s).ServeHTTP(rec, authedRequest(http.MethodPatch, "/api/monitors/"+id.String(), strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200, body=%s", rec.Code, rec.Body.String())
+		}
+		return json.RawMessage(rec.Body.Bytes())
+	}
+
+	t.Run("false then true round-trips", func(t *testing.T) {
+		s := newFakeStore()
+		created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true)
+
+		got := patch(t, s, created.ID, `{"name":"My API","alertsEnabled":false}`)
+		if v := alertsEnabledJSON(t, got); v != "false" {
+			t.Errorf("after false: response alertsEnabled = %s, want false", v)
+		}
+		if s.monitors[created.ID].AlertsEnabled {
+			t.Error("after false: stored AlertsEnabled = true, want false")
+		}
+
+		got = patch(t, s, created.ID, `{"name":"My API","alertsEnabled":true}`)
+		if v := alertsEnabledJSON(t, got); v != "true" {
+			t.Errorf("after true: response alertsEnabled = %s, want true", v)
+		}
+		if !s.monitors[created.ID].AlertsEnabled {
+			t.Error("after true: stored AlertsEnabled = false, want true")
+		}
+	})
+
+	// A stale tab sending an old body must not flip the flag.
+	for _, current := range []bool{true, false} {
+		t.Run(fmt.Sprintf("absent keeps %v", current), func(t *testing.T) {
+			s := newFakeStore()
+			created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, current)
+
+			got := patch(t, s, created.ID, `{"name":"Renamed API"}`)
+			if v := alertsEnabledJSON(t, got); v != fmt.Sprint(current) {
+				t.Errorf("response alertsEnabled = %s, want %v", v, current)
+			}
+			if s.monitors[created.ID].AlertsEnabled != current {
+				t.Errorf("stored AlertsEnabled = %v, want %v", s.monitors[created.ID].AlertsEnabled, current)
+			}
+		})
+	}
+}
+
+func TestListMonitors_IncludesAlertsEnabled(t *testing.T) {
+	s := newFakeStore()
+	on, _ := s.CreateMonitor(context.Background(), "API On", "", "https://a.example.com", defaultLabels, true)
+	off, _ := s.CreateMonitor(context.Background(), "API Off", "", "https://b.example.com", defaultLabels, false)
+
+	rec := httptest.NewRecorder()
+	newTestMux(s).ServeHTTP(rec, authedRequest(http.MethodGet, "/api/monitors", nil))
+
+	var got struct {
+		Monitors []json.RawMessage `json:"monitors"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	want := map[string]string{on.ID.String(): "true", off.ID.String(): "false"}
+	if len(got.Monitors) != len(want) {
+		t.Fatalf("got %d monitors, want %d", len(got.Monitors), len(want))
+	}
+	for _, raw := range got.Monitors {
+		var m struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("decode monitor: %v", err)
+		}
+		if v := alertsEnabledJSON(t, raw); v != want[m.ID] {
+			t.Errorf("monitor %s alertsEnabled = %s, want %s", m.ID, v, want[m.ID])
 		}
 	}
 }

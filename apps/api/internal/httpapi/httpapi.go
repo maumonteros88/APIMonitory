@@ -27,10 +27,10 @@ import (
 // satisfied by *store.Store; tests use an in-memory fake so they don't
 // depend on Postgres.
 type Store interface {
-	CreateMonitor(ctx context.Context, name, description, url string, labels store.MonitorLabels) (db.Monitor, error)
+	CreateMonitor(ctx context.Context, name, description, url string, labels store.MonitorLabels, alertsEnabled bool) (db.Monitor, error)
 	ListMonitors(ctx context.Context) ([]db.Monitor, error)
 	GetMonitor(ctx context.Context, id uuid.UUID) (db.Monitor, error)
-	UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels store.MonitorLabels) (db.Monitor, error)
+	UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels store.MonitorLabels, alertsEnabled bool) (db.Monitor, error)
 	AssignServiceCompany(ctx context.Context, service, company string) (int64, error)
 	DeleteMonitor(ctx context.Context, id uuid.UUID) error
 	ListDailyStatsSince(ctx context.Context, id uuid.UUID, since time.Time) ([]db.DailyStat, error)
@@ -168,6 +168,7 @@ type monitorResponse struct {
 	Company       *string      `json:"company"`
 	Kind          string       `json:"kind"`
 	Environment   *string      `json:"environment"`
+	AlertsEnabled bool         `json:"alertsEnabled"`
 	Status        string       `json:"status"`
 	Checking      bool         `json:"checking"`
 	LastCheck     *lastCheck   `json:"lastCheck"`
@@ -259,6 +260,8 @@ type createMonitorRequest struct {
 	Company     *string `json:"company"`
 	Kind        *string `json:"kind"`
 	Environment *string `json:"environment"`
+	// AlertsEnabled: absent (or null) means true.
+	AlertsEnabled *bool `json:"alertsEnabled"`
 }
 
 // maxServiceLength caps a monitor's service name and company, in characters
@@ -336,7 +339,14 @@ func (a *api) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := a.store.CreateMonitor(r.Context(), name, req.Description, req.URL, labels)
+	// Absent or null means alerts on; pass it explicitly rather than relying
+	// on the column default.
+	alertsEnabled := true
+	if req.AlertsEnabled != nil {
+		alertsEnabled = *req.AlertsEnabled
+	}
+
+	created, err := a.store.CreateMonitor(r.Context(), name, req.Description, req.URL, labels, alertsEnabled)
 	if err != nil {
 		writeInternalError(w, err)
 		return
@@ -369,6 +379,8 @@ type updateMonitorRequest struct {
 	Company     optionalString `json:"company"`
 	Kind        optionalString `json:"kind"`
 	Environment optionalString `json:"environment"`
+	// AlertsEnabled: absent (or null) keeps the stored value.
+	AlertsEnabled *bool `json:"alertsEnabled"`
 }
 
 // optionalString is a PATCH body field that tells an absent field (Set is
@@ -438,7 +450,12 @@ func (a *api) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m, err := a.store.UpdateMonitorDetails(r.Context(), id, name, req.Description, labels)
+	alertsEnabled := current.AlertsEnabled
+	if req.AlertsEnabled != nil {
+		alertsEnabled = *req.AlertsEnabled
+	}
+
+	m, err := a.store.UpdateMonitorDetails(r.Context(), id, name, req.Description, labels, alertsEnabled)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "El monitor no existe")
@@ -600,6 +617,7 @@ func buildMonitorResponseFromStats(m db.Monitor, days int, today time.Time, stat
 		Status:      m.Status,
 		Checking:    checking,
 	}
+	resp.AlertsEnabled = m.AlertsEnabled
 	if m.Service.Valid {
 		resp.Service = &m.Service.String
 	}

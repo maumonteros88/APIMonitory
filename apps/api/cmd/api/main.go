@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"apimonitory/internal/alert"
 	"apimonitory/internal/checker"
 	"apimonitory/internal/config"
 	"apimonitory/internal/events"
@@ -76,7 +77,16 @@ func main() {
 	// needs the store and the hub, so it breaks that cycle.
 	hub := events.NewHub()
 	publisher := httpapi.NewPublisher(st, cfg.AppTimezone, hub)
-	sched := scheduler.New(st, chk, cfg, publisher)
+
+	// The publisher goes first so the UI event is never delayed by Slack.
+	var notifier scheduler.Notifier = publisher
+	if cfg.SlackWebhookURL != "" {
+		notifier = scheduler.Notifiers{publisher, alert.NewSlack(st, cfg.SlackWebhookURL, cfg.AppTimezone)}
+		slog.Info("slack alerts enabled")
+	} else {
+		slog.Info("slack alerts disabled")
+	}
+	sched := scheduler.New(st, chk, cfg, notifier)
 
 	schedulerDone := make(chan struct{})
 	go func() {

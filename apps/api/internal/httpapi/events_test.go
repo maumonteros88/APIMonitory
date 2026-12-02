@@ -201,14 +201,14 @@ func TestHandleEvents_ClientDisconnectUnsubscribes(t *testing.T) {
 
 func TestPublisher_MonitorChecked_PublishesWithCheckingFalse(t *testing.T) {
 	s := newFakeStore()
-	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels)
+	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true)
 
 	hub := events.NewHub()
 	ch := hub.Subscribe()
 	defer hub.Unsubscribe(ch)
 
 	p := NewPublisher(s, time.UTC, hub)
-	p.MonitorChecked(context.Background(), created.ID)
+	p.MonitorChecked(context.Background(), created.ID, "", "")
 
 	select {
 	case ev := <-ch:
@@ -241,7 +241,7 @@ func TestPublisher_MonitorChecked_PublishesWithCheckingFalse(t *testing.T) {
 // the full defaultHistoryDays window.
 func TestPublisher_MonitorChecked_TrimsHistoryToRecentDays(t *testing.T) {
 	s := newFakeStore()
-	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels)
+	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true)
 
 	today := time.Now().UTC()
 	yesterday := today.AddDate(0, 0, -1)
@@ -257,7 +257,7 @@ func TestPublisher_MonitorChecked_TrimsHistoryToRecentDays(t *testing.T) {
 	defer hub.Unsubscribe(ch)
 
 	p := NewPublisher(s, time.UTC, hub)
-	p.MonitorChecked(context.Background(), created.ID)
+	p.MonitorChecked(context.Background(), created.ID, "", "")
 
 	select {
 	case ev := <-ch:
@@ -281,14 +281,14 @@ func TestPublisher_MonitorChecked_TrimsHistoryToRecentDays(t *testing.T) {
 func TestPublisher_MonitorChecked_IncludesLabels(t *testing.T) {
 	s := newFakeStore()
 	created, _ := s.CreateMonitor(context.Background(), "Backoffice Web", "", "https://example.com",
-		store.MonitorLabels{Service: "Backoffice", Kind: "front", Environment: "dev"})
+		store.MonitorLabels{Service: "Backoffice", Kind: "front", Environment: "dev"}, true)
 
 	hub := events.NewHub()
 	ch := hub.Subscribe()
 	defer hub.Unsubscribe(ch)
 
 	p := NewPublisher(s, time.UTC, hub)
-	p.MonitorChecked(context.Background(), created.ID)
+	p.MonitorChecked(context.Background(), created.ID, "", "")
 
 	select {
 	case ev := <-ch:
@@ -307,7 +307,7 @@ func TestPublisher_MonitorChecked_NotFoundDoesNotPublish(t *testing.T) {
 	defer hub.Unsubscribe(ch)
 
 	p := NewPublisher(newFakeStore(), time.UTC, hub)
-	p.MonitorChecked(context.Background(), uuid.New()) // not in the store
+	p.MonitorChecked(context.Background(), uuid.New(), "", "") // not in the store
 
 	select {
 	case ev := <-ch:

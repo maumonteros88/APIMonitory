@@ -30,7 +30,7 @@ func TestStore_RegisterAttempt(t *testing.T) {
 	}
 	defer s.Close()
 
-	created, err := s.CreateMonitor(ctx, "test monitor", "created by store_test", "https://example.com/health", MonitorLabels{Kind: "api"})
+	created, err := s.CreateMonitor(ctx, "test monitor", "created by store_test", "https://example.com/health", MonitorLabels{Kind: "api"}, true)
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
@@ -107,13 +107,13 @@ func TestStore_UpdateMonitorDetails(t *testing.T) {
 	}
 	defer s.Close()
 
-	created, err := s.CreateMonitor(ctx, "original name", "original desc", "https://example.com/health", MonitorLabels{Kind: "api"})
+	created, err := s.CreateMonitor(ctx, "original name", "original desc", "https://example.com/health", MonitorLabels{Kind: "api"}, true)
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
 	defer s.DeleteMonitor(ctx, created.ID)
 
-	updated, err := s.UpdateMonitorDetails(ctx, created.ID, "renamed", "new desc", MonitorLabels{Service: "Pagos", Company: "Empresa A", Kind: "front", Environment: "prod"})
+	updated, err := s.UpdateMonitorDetails(ctx, created.ID, "renamed", "new desc", MonitorLabels{Service: "Pagos", Company: "Empresa A", Kind: "front", Environment: "prod"}, true)
 	if err != nil {
 		t.Fatalf("UpdateMonitorDetails: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestStore_UpdateMonitorDetails(t *testing.T) {
 	}
 
 	// Empty service, company and environment are stored as NULL, not as "".
-	cleared, err := s.UpdateMonitorDetails(ctx, created.ID, "renamed", "new desc", MonitorLabels{Kind: "api"})
+	cleared, err := s.UpdateMonitorDetails(ctx, created.ID, "renamed", "new desc", MonitorLabels{Kind: "api"}, true)
 	if err != nil {
 		t.Fatalf("UpdateMonitorDetails (clear labels): %v", err)
 	}
@@ -138,7 +138,19 @@ func TestStore_UpdateMonitorDetails(t *testing.T) {
 		t.Errorf("labels = %+v/%+v/%q/%+v, want NULL/NULL/api/NULL", cleared.Service, cleared.Company, cleared.Kind, cleared.Environment)
 	}
 
-	if _, err := s.UpdateMonitorDetails(ctx, uuid.New(), "x", "y", MonitorLabels{Kind: "api"}); !errors.Is(err, ErrNotFound) {
+	// The alerts flag is stored as given, in both directions.
+	if !created.AlertsEnabled || !cleared.AlertsEnabled {
+		t.Errorf("AlertsEnabled after create/update with true = %v/%v, want true/true", created.AlertsEnabled, cleared.AlertsEnabled)
+	}
+	muted, err := s.UpdateMonitorDetails(ctx, created.ID, "renamed", "new desc", MonitorLabels{Kind: "api"}, false)
+	if err != nil {
+		t.Fatalf("UpdateMonitorDetails (mute): %v", err)
+	}
+	if muted.AlertsEnabled {
+		t.Error("AlertsEnabled after update with false = true, want false")
+	}
+
+	if _, err := s.UpdateMonitorDetails(ctx, uuid.New(), "x", "y", MonitorLabels{Kind: "api"}, true); !errors.Is(err, ErrNotFound) {
 		t.Errorf("UpdateMonitorDetails on missing id: err = %v, want ErrNotFound", err)
 	}
 }
@@ -156,7 +168,7 @@ func TestStore_CreateMonitor_Labels(t *testing.T) {
 	}
 	defer s.Close()
 
-	created, err := s.CreateMonitor(ctx, "test monitor", "", "https://example.com", MonitorLabels{Service: "Backoffice", Company: "Empresa B", Kind: "front", Environment: "qa"})
+	created, err := s.CreateMonitor(ctx, "test monitor", "", "https://example.com", MonitorLabels{Service: "Backoffice", Company: "Empresa B", Kind: "front", Environment: "qa"}, true)
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
@@ -171,7 +183,7 @@ func TestStore_CreateMonitor_Labels(t *testing.T) {
 		t.Errorf("labels = %+v/%+v/%q/%+v, want Backoffice/Empresa B/front/qa", got.Service, got.Company, got.Kind, got.Environment)
 	}
 
-	prepro, err := s.CreateMonitor(ctx, "test monitor", "", "https://example.com", MonitorLabels{Kind: "api", Environment: "prepro"})
+	prepro, err := s.CreateMonitor(ctx, "test monitor", "", "https://example.com", MonitorLabels{Kind: "api", Environment: "prepro"}, true)
 	if err != nil {
 		t.Fatalf("CreateMonitor with prepro: %v", err)
 	}
@@ -186,7 +198,7 @@ func TestStore_CreateMonitor_Labels(t *testing.T) {
 	// The CHECK constraints are the last line of defense behind the HTTP
 	// validation.
 	for _, labels := range []MonitorLabels{{Kind: "web"}, {Kind: "api", Environment: "staging"}} {
-		if m, err := s.CreateMonitor(ctx, "test monitor", "", "https://example.com", labels); err == nil {
+		if m, err := s.CreateMonitor(ctx, "test monitor", "", "https://example.com", labels, true); err == nil {
 			s.DeleteMonitor(ctx, m.ID)
 			t.Errorf("CreateMonitor(%+v) succeeded, want a check constraint violation", labels)
 		}
@@ -212,7 +224,7 @@ func TestStore_AssignServiceCompany(t *testing.T) {
 
 	create := func(service, company string) db.Monitor {
 		t.Helper()
-		m, err := s.CreateMonitor(ctx, "test monitor", "", "https://example.com", MonitorLabels{Service: service, Company: company, Kind: "api"})
+		m, err := s.CreateMonitor(ctx, "test monitor", "", "https://example.com", MonitorLabels{Service: service, Company: company, Kind: "api"}, true)
 		if err != nil {
 			t.Fatalf("CreateMonitor: %v", err)
 		}
@@ -291,7 +303,7 @@ func TestStore_RegisterAttempt_PersistsCommit(t *testing.T) {
 	}
 	defer s.Close()
 
-	created, err := s.CreateMonitor(ctx, "test monitor", "created by store_test", "https://example.com/health", MonitorLabels{Kind: "api"})
+	created, err := s.CreateMonitor(ctx, "test monitor", "created by store_test", "https://example.com/health", MonitorLabels{Kind: "api"}, true)
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
@@ -359,13 +371,13 @@ func TestStore_ListAllDailyStatsSince(t *testing.T) {
 	}
 	defer s.Close()
 
-	m1, err := s.CreateMonitor(ctx, "monitor A", "", "https://a.example.com/health", MonitorLabels{Kind: "api"})
+	m1, err := s.CreateMonitor(ctx, "monitor A", "", "https://a.example.com/health", MonitorLabels{Kind: "api"}, true)
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
 	defer s.DeleteMonitor(ctx, m1.ID)
 
-	m2, err := s.CreateMonitor(ctx, "monitor B", "", "https://b.example.com/health", MonitorLabels{Kind: "api"})
+	m2, err := s.CreateMonitor(ctx, "monitor B", "", "https://b.example.com/health", MonitorLabels{Kind: "api"}, true)
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
@@ -439,7 +451,7 @@ func TestStore_RegisterAttempt_PersistsStatusAndCheckedAt(t *testing.T) {
 	}
 	defer s.Close()
 
-	created, err := s.CreateMonitor(ctx, "test monitor", "created by store_test", "https://example.com/health", MonitorLabels{Kind: "api"})
+	created, err := s.CreateMonitor(ctx, "test monitor", "created by store_test", "https://example.com/health", MonitorLabels{Kind: "api"}, true)
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
@@ -496,7 +508,7 @@ func TestStore_ListScheduledChecksBetween_FiltersAndOrders(t *testing.T) {
 	}
 	defer s.Close()
 
-	created, err := s.CreateMonitor(ctx, "test monitor", "created by store_test", "https://example.com/health", MonitorLabels{Kind: "api"})
+	created, err := s.CreateMonitor(ctx, "test monitor", "created by store_test", "https://example.com/health", MonitorLabels{Kind: "api"}, true)
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
@@ -558,7 +570,7 @@ func TestStore_ListCheckBuckets(t *testing.T) {
 	defer s.Close()
 
 	mk := func(name string) uuid.UUID {
-		m, err := s.CreateMonitor(ctx, name, "created by store_test", "https://example.com/health", MonitorLabels{Kind: "api"})
+		m, err := s.CreateMonitor(ctx, name, "created by store_test", "https://example.com/health", MonitorLabels{Kind: "api"}, true)
 		if err != nil {
 			t.Fatalf("CreateMonitor: %v", err)
 		}

@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"time"
 
@@ -25,6 +26,9 @@ type Config struct {
 	// ListenAddr is the address the HTTP server binds to: loopback only
 	// when running behind ANCM, all interfaces otherwise.
 	ListenAddr string
+	// SlackWebhookURL is a Slack Incoming Webhook. It is a secret. Empty
+	// means Slack alerts are disabled.
+	SlackWebhookURL string
 }
 
 // Load reads configuration from environment variables, applying defaults
@@ -112,6 +116,15 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("API_TOKEN is required")
 	}
 	cfg.APIToken = apiToken
+
+	// The webhook URL is a secret: never put its value in an error message.
+	if hook := os.Getenv("SLACK_WEBHOOK_URL"); hook != "" {
+		u, err := url.Parse(hook)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Config{}, fmt.Errorf("SLACK_WEBHOOK_URL must be an absolute http(s) URL")
+		}
+		cfg.SlackWebhookURL = hook
+	}
 
 	// Behind IIS (ASP.NET Core Module, out-of-process) the module picks the
 	// port the app must listen on and hands it over in ASPNETCORE_PORT, so

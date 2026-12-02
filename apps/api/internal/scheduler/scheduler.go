@@ -24,8 +24,23 @@ import (
 // notifier lives in httpapi, which itself depends on this package's
 // Scheduler type, so Scheduler can't depend back on httpapi without a
 // cycle.
+//
+// prev is the monitor's status before the check and next the status the
+// check produced, so a notifier can react to transitions without re-deriving
+// them.
 type Notifier interface {
-	MonitorChecked(ctx context.Context, id uuid.UUID)
+	MonitorChecked(ctx context.Context, id uuid.UUID, prev, next monitor.Status)
+}
+
+// Notifiers fans a check out to several Notifiers, calling each one in order
+// and synchronously. Put the cheapest, most latency-sensitive one first.
+type Notifiers []Notifier
+
+// MonitorChecked implements Notifier.
+func (ns Notifiers) MonitorChecked(ctx context.Context, id uuid.UUID, prev, next monitor.Status) {
+	for _, n := range ns {
+		n.MonitorChecked(ctx, id, prev, next)
+	}
 }
 
 // Scheduler periodically probes every monitor and also supports on-demand
@@ -205,7 +220,7 @@ func (s *Scheduler) probeAndPersist(ctx context.Context, m db.Monitor, scheduled
 		slog.Warn("scheduler: failed to persist check attempt", "monitor_id", m.ID, "error", err)
 		return
 	}
-	s.notifier.MonitorChecked(ctx, m.ID)
+	s.notifier.MonitorChecked(ctx, m.ID, currentStatus, newStatus)
 }
 
 // acquireSem blocks for a concurrency slot, returning false if ctx is

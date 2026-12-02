@@ -1,6 +1,6 @@
 -- name: CreateMonitor :one
-insert into monitors (name, description, url, service, company, kind, environment)
-values ($1, $2, $3, $4, $5, $6, $7)
+insert into monitors (name, description, url, service, company, kind, environment, alerts_enabled)
+values ($1, $2, $3, $4, $5, $6, $7, $8)
 returning *;
 
 -- name: ListMonitors :many
@@ -22,7 +22,8 @@ set name = $2,
     service = $4,
     company = $5,
     kind = $6,
-    environment = $7
+    environment = $7,
+    alerts_enabled = $8
 where id = $1
 returning *;
 

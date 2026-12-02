@@ -32,19 +32,20 @@ func (q *Queries) AssignServiceCompany(ctx context.Context, arg AssignServiceCom
 }
 
 const createMonitor = `-- name: CreateMonitor :one
-insert into monitors (name, description, url, service, company, kind, environment)
-values ($1, $2, $3, $4, $5, $6, $7)
-returning id, name, description, url, status, consecutive_failures, last_checked_at, last_http_status, last_latency_ms, last_error_kind, created_at, last_commit, service, kind, environment, company
+insert into monitors (name, description, url, service, company, kind, environment, alerts_enabled)
+values ($1, $2, $3, $4, $5, $6, $7, $8)
+returning id, name, description, url, status, consecutive_failures, last_checked_at, last_http_status, last_latency_ms, last_error_kind, created_at, last_commit, service, kind, environment, company, alerts_enabled
 `
 
 type CreateMonitorParams struct {
-	Name        string      `db:"name" json:"name"`
-	Description string      `db:"description" json:"description"`
-	Url         string      `db:"url" json:"url"`
-	Service     pgtype.Text `db:"service" json:"service"`
-	Company     pgtype.Text `db:"company" json:"company"`
-	Kind        string      `db:"kind" json:"kind"`
-	Environment pgtype.Text `db:"environment" json:"environment"`
+	Name          string      `db:"name" json:"name"`
+	Description   string      `db:"description" json:"description"`
+	Url           string      `db:"url" json:"url"`
+	Service       pgtype.Text `db:"service" json:"service"`
+	Company       pgtype.Text `db:"company" json:"company"`
+	Kind          string      `db:"kind" json:"kind"`
+	Environment   pgtype.Text `db:"environment" json:"environment"`
+	AlertsEnabled bool        `db:"alerts_enabled" json:"alerts_enabled"`
 }
 
 func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (Monitor, error) {
@@ -56,6 +57,7 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 		arg.Company,
 		arg.Kind,
 		arg.Environment,
+		arg.AlertsEnabled,
 	)
 	var i Monitor
 	err := row.Scan(
@@ -75,6 +77,7 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 		&i.Kind,
 		&i.Environment,
 		&i.Company,
+		&i.AlertsEnabled,
 	)
 	return i, err
 }
@@ -93,7 +96,7 @@ func (q *Queries) DeleteMonitor(ctx context.Context, id uuid.UUID) (int64, error
 }
 
 const getMonitor = `-- name: GetMonitor :one
-select id, name, description, url, status, consecutive_failures, last_checked_at, last_http_status, last_latency_ms, last_error_kind, created_at, last_commit, service, kind, environment, company from monitors
+select id, name, description, url, status, consecutive_failures, last_checked_at, last_http_status, last_latency_ms, last_error_kind, created_at, last_commit, service, kind, environment, company, alerts_enabled from monitors
 where id = $1
 `
 
@@ -117,12 +120,13 @@ func (q *Queries) GetMonitor(ctx context.Context, id uuid.UUID) (Monitor, error)
 		&i.Kind,
 		&i.Environment,
 		&i.Company,
+		&i.AlertsEnabled,
 	)
 	return i, err
 }
 
 const listMonitors = `-- name: ListMonitors :many
-select id, name, description, url, status, consecutive_failures, last_checked_at, last_http_status, last_latency_ms, last_error_kind, created_at, last_commit, service, kind, environment, company from monitors
+select id, name, description, url, status, consecutive_failures, last_checked_at, last_http_status, last_latency_ms, last_error_kind, created_at, last_commit, service, kind, environment, company, alerts_enabled from monitors
 order by created_at asc
 `
 
@@ -152,6 +156,7 @@ func (q *Queries) ListMonitors(ctx context.Context) ([]Monitor, error) {
 			&i.Kind,
 			&i.Environment,
 			&i.Company,
+			&i.AlertsEnabled,
 		); err != nil {
 			return nil, err
 		}
@@ -210,19 +215,21 @@ set name = $2,
     service = $4,
     company = $5,
     kind = $6,
-    environment = $7
+    environment = $7,
+    alerts_enabled = $8
 where id = $1
-returning id, name, description, url, status, consecutive_failures, last_checked_at, last_http_status, last_latency_ms, last_error_kind, created_at, last_commit, service, kind, environment, company
+returning id, name, description, url, status, consecutive_failures, last_checked_at, last_http_status, last_latency_ms, last_error_kind, created_at, last_commit, service, kind, environment, company, alerts_enabled
 `
 
 type UpdateMonitorDetailsParams struct {
-	ID          uuid.UUID   `db:"id" json:"id"`
-	Name        string      `db:"name" json:"name"`
-	Description string      `db:"description" json:"description"`
-	Service     pgtype.Text `db:"service" json:"service"`
-	Company     pgtype.Text `db:"company" json:"company"`
-	Kind        string      `db:"kind" json:"kind"`
-	Environment pgtype.Text `db:"environment" json:"environment"`
+	ID            uuid.UUID   `db:"id" json:"id"`
+	Name          string      `db:"name" json:"name"`
+	Description   string      `db:"description" json:"description"`
+	Service       pgtype.Text `db:"service" json:"service"`
+	Company       pgtype.Text `db:"company" json:"company"`
+	Kind          string      `db:"kind" json:"kind"`
+	Environment   pgtype.Text `db:"environment" json:"environment"`
+	AlertsEnabled bool        `db:"alerts_enabled" json:"alerts_enabled"`
 }
 
 func (q *Queries) UpdateMonitorDetails(ctx context.Context, arg UpdateMonitorDetailsParams) (Monitor, error) {
@@ -234,6 +241,7 @@ func (q *Queries) UpdateMonitorDetails(ctx context.Context, arg UpdateMonitorDet
 		arg.Company,
 		arg.Kind,
 		arg.Environment,
+		arg.AlertsEnabled,
 	)
 	var i Monitor
 	err := row.Scan(
@@ -253,6 +261,7 @@ func (q *Queries) UpdateMonitorDetails(ctx context.Context, arg UpdateMonitorDet
 		&i.Kind,
 		&i.Environment,
 		&i.Company,
+		&i.AlertsEnabled,
 	)
 	return i, err
 }

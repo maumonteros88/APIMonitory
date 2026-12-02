@@ -1,0 +1,261 @@
+// Package alert sends out-of-band notifications about monitor status
+// changes. Today that is a Slack Incoming Webhook message when a production
+// monitor goes down or recovers.
+package alert
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"apimonitory/internal/monitor"
+	"apimonitory/internal/store"
+	"apimonitory/internal/store/db"
+)
+
+// prodEnvironment is the only environment label that triggers alerts.
+const prodEnvironment = "prod"
+
+// sendTimeout bounds one webhook call. It is independent of the caller's
+// context so a canceled request (a manual check whose client went away)
+// still delivers its alert, and a slow Slack can't hold the scheduler's
+// per-monitor in-flight guard for long.
+const sendTimeout = 5 * time.Second
+
+// maxBodyLog is how many bytes of a non-2xx response body get logged.
+const maxBodyLog = 200
+
+// lookback bounds how far back a recovery looks for the start of the down
+// run. A longer outage reports no start rather than an invented one.
+const lookback = 7 * 24 * time.Hour
+
+// timeLayout is how times appear in messages: dd/mm HH:MM.
+const timeLayout = "02/01 15:04"
+
+// Store is the slice of the store the Slack notifier needs.
+type Store interface {
+	GetMonitor(ctx context.Context, id uuid.UUID) (db.Monitor, error)
+	ListScheduledChecksBetween(ctx context.Context, id uuid.UUID, from, to time.Time) ([]db.ListScheduledChecksBetweenRow, error)
+}
+
+// Slack implements scheduler.Notifier by posting to a Slack Incoming
+// Webhook when a prod monitor goes down or recovers. Delivery is
+// synchronous and best effort: no retries, no queue. Failures are logged and
+// never reach the scheduler.
+type Slack struct {
+	store      Store
+	webhookURL string         // a secret: never log it
+	loc        *time.Location // timezone for the times shown in messages
+	client     *http.Client
+}
+
+// NewSlack builds a Slack notifier. webhookURL is a secret and is never
+// logged. Times in messages are shown in loc.
+func NewSlack(s Store, webhookURL string, loc *time.Location) *Slack {
+	return &Slack{store: s, webhookURL: webhookURL, loc: loc, client: &http.Client{}}
+}
+
+// MonitorChecked implements scheduler.Notifier. The transition is checked
+// before any database read, so the common case (no status change) costs
+// nothing.
+func (s *Slack) MonitorChecked(ctx context.Context, id uuid.UUID, prev, next monitor.Status) {
+	wentDown := next == monitor.StatusDown && prev != monitor.StatusDown
+	recovered := prev == monitor.StatusDown && next != monitor.StatusDown
+	if !wentDown && !recovered {
+		return
+	}
+
+	m, err := s.store.GetMonitor(ctx, id)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Warn("alert: failed to load monitor for slack alert", "monitor_id", id, "error", err)
+		}
+		return
+	}
+	if !m.Environment.Valid || m.Environment.String != prodEnvironment {
+		return
+	}
+	// The monitor is re-read above, so turning alerts off takes effect on
+	// the next transition, down or recovery alike.
+	if !m.AlertsEnabled {
+		return
+	}
+
+	if wentDown {
+		s.post(ctx, id, s.downMessage(m))
+		return
+	}
+	start, known := s.downStart(ctx, m)
+	s.post(ctx, id, s.recoveredMessage(m, next, start, known))
+}
+
+// downStart finds when the monitor's current down run began, as seen by its
+// scheduled checks. ok is false when it can't be told, including on a lookup
+// error: the recovery alert goes out either way.
+func (s *Slack) downStart(ctx context.Context, m db.Monitor) (start time.Time, ok bool) {
+	if !m.LastCheckedAt.Valid {
+		return time.Time{}, false
+	}
+	// The recovering check is stored with exactly LastCheckedAt, and the
+	// upper bound is exclusive, so it is not part of the scan.
+	recovered := m.LastCheckedAt.Time
+	rows, err := s.store.ListScheduledChecksBetween(ctx, m.ID, recovered.Add(-lookback), recovered)
+	if err != nil {
+		slog.Warn("alert: failed to look up the start of the outage", "monitor_id", m.ID, "error", err)
+		return time.Time{}, false
+	}
+	return downRunStart(rows)
+}
+
+// downRunStart returns when the trailing run of down checks in rows (ascending
+// by time) began. It reports false when that can't be known: no rows, the
+// last row is not down, or the run reaches the first row and so may have
+// started before the window.
+func downRunStart(rows []db.ListScheduledChecksBetweenRow) (time.Time, bool) {
+	i := len(rows)
+	for i > 0 && rows[i-1].Status.Valid && rows[i-1].Status.String == string(monitor.StatusDown) {
+		i--
+	}
+	if i == len(rows) || i == 0 || !rows[i].CheckedAt.Valid {
+		return time.Time{}, false
+	}
+	return rows[i].CheckedAt.Time, true
+}
+
+// formatDuration renders d rounded to the minute: "menos de 1 min" (for
+// anything under a full minute), "N min", "H h M min" or "H h".
+func formatDuration(d time.Duration) string {
+	if d < time.Minute {
+		return "menos de 1 min"
+	}
+	mins := int(d.Round(time.Minute) / time.Minute)
+	switch {
+	case mins < 60:
+		return fmt.Sprintf("%d min", mins)
+	case mins%60 == 0:
+		return fmt.Sprintf("%d h", mins/60)
+	default:
+		return fmt.Sprintf("%d h %d min", mins/60, mins%60)
+	}
+}
+
+func (s *Slack) post(ctx context.Context, id uuid.UUID, text string) {
+	body, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		slog.Warn("alert: failed to encode slack message", "monitor_id", id, "error", err)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.webhookURL, bytes.NewReader(body))
+	if err != nil {
+		slog.Warn("alert: failed to build slack request", "monitor_id", id, "error", withoutURL(err))
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		slog.Warn("alert: slack request failed", "monitor_id", id, "error", withoutURL(err))
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxBodyLog))
+		slog.Warn("alert: slack rejected the message",
+			"monitor_id", id, "status", resp.StatusCode, "body", string(snippet))
+		return
+	}
+	// Drain so the connection can be reused.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+}
+
+// withoutURL strips the request URL from a client error. net/http wraps
+// failures in *url.Error, whose message embeds the full URL, and the webhook
+// URL is a secret.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
+// slackEscaper escapes the three characters Slack treats as control
+// characters in message text.
+var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+func esc(s string) string { return slackEscaper.Replace(s) }
+
+// labelsLine returns the "Servicio / Empresa" line, or "" when neither is set.
+func labelsLine(m db.Monitor) string {
+	var parts []string
+	if m.Service.Valid && m.Service.String != "" {
+		parts = append(parts, "Servicio: "+esc(m.Service.String))
+	}
+	if m.Company.Valid && m.Company.String != "" {
+		parts = append(parts, "Empresa: "+esc(m.Company.String))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (s *Slack) downMessage(m db.Monitor) string {
+	lines := []string{":red_circle: *Caído en prod:* " + esc(m.Name)}
+	if l := labelsLine(m); l != "" {
+		lines = append(lines, l)
+	}
+	lines = append(lines, "URL: "+esc(m.Url))
+	if m.LastCheckedAt.Valid {
+		lines = append(lines, "Desde: "+s.formatTime(m.LastCheckedAt.Time))
+	}
+	if m.LastErrorKind.Valid && m.LastErrorKind.String != "" {
+		if m.LastErrorKind.String == "http_status" && m.LastHttpStatus.Valid {
+			lines = append(lines, fmt.Sprintf("Motivo: HTTP %d", m.LastHttpStatus.Int32))
+		} else {
+			lines = append(lines, "Motivo: "+esc(m.LastErrorKind.String))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// recoveredMessage builds the recovery text. downSince is when the outage
+// began, valid only when haveStart is true.
+func (s *Slack) recoveredMessage(m db.Monitor, next monitor.Status, downSince time.Time, haveStart bool) string {
+	lines := []string{":large_green_circle: *Recuperado en prod:* " + esc(m.Name)}
+	if l := labelsLine(m); l != "" {
+		lines = append(lines, l)
+	}
+	lines = append(lines, "URL: "+esc(m.Url))
+	if haveStart {
+		lines = append(lines, "Caído desde: "+s.formatTime(downSince))
+	}
+	if m.LastCheckedAt.Valid {
+		lines = append(lines, "Volvió: "+s.formatTime(m.LastCheckedAt.Time))
+		if haveStart {
+			lines = append(lines, "Duración: "+formatDuration(m.LastCheckedAt.Time.Sub(downSince)))
+		}
+	}
+	if next == monitor.StatusDegraded {
+		if m.LastLatencyMs.Valid {
+			lines = append(lines, fmt.Sprintf("Responde, pero con latencia alta (%d ms).", m.LastLatencyMs.Int32))
+		} else {
+			lines = append(lines, "Responde, pero con latencia alta.")
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s *Slack) formatTime(t time.Time) string { return t.In(s.loc).Format(timeLayout) }

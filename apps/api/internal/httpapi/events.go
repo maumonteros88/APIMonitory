@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"apimonitory/internal/events"
+	"apimonitory/internal/monitor"
 	"apimonitory/internal/store"
 )
 
@@ -105,8 +106,9 @@ func NewPublisher(s Store, loc *time.Location, hub *events.Hub) *Publisher {
 }
 
 // MonitorChecked implements scheduler.Notifier. It never fails the check it
-// was called from: any error here is logged and swallowed.
-func (p *Publisher) MonitorChecked(ctx context.Context, id uuid.UUID) {
+// was called from: any error here is logged and swallowed. The status
+// transition is irrelevant here, since the event carries the full monitor.
+func (p *Publisher) MonitorChecked(ctx context.Context, id uuid.UUID, _, _ monitor.Status) {
 	m, err := p.store.GetMonitor(ctx, id)
 	if err != nil {
 		// Deleted between the check completing and this read: expected,
