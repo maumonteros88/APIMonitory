@@ -151,7 +151,7 @@
 	let deleteError = $state<string | null>(null);
 	let deleteSubmitting = $state(false);
 
-	let theme = $state<'light' | 'dark'>('light');
+	let theme = $state<'light' | 'dark'>('dark');
 	let view = $state<View>('list');
 	let env = $state<EnvFilter>('all');
 	// Service names, '' for "Sin servicio"; empty means every service.
