@@ -284,7 +284,12 @@ func TestSlack_DownPayload(t *testing.T) {
 			t.Errorf("message missing %q:\n%s", want, got)
 		}
 	}
-	if strings.ContainsAny(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(got, "&amp;", ""), "&lt;", ""), "&gt;", ""), "<>&") {
+	if !strings.HasPrefix(got, "<!channel> :red_circle:") {
+		t.Errorf("down message must start with the channel mention:\n%s", got)
+	}
+	// Apart from the literal mention, dynamic values must be escaped.
+	rest := strings.TrimPrefix(got, "<!channel>")
+	if strings.ContainsAny(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(rest, "&amp;", ""), "&lt;", ""), "&gt;", ""), "<>&") {
 		t.Errorf("message contains an unescaped control character:\n%s", got)
 	}
 }

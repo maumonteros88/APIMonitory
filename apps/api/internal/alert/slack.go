@@ -212,8 +212,12 @@ func labelsLine(m db.Monitor) string {
 	return strings.Join(parts, " · ")
 }
 
+// channelMention is Slack's special mention that notifies the whole channel.
+// It is a literal control sequence, so it must not go through esc.
+const channelMention = "<!channel>"
+
 func (s *Slack) downMessage(m db.Monitor) string {
-	lines := []string{":red_circle: *Caído en prod:* " + esc(m.Name)}
+	lines := []string{channelMention + " :red_circle: *Caído en prod:* " + esc(m.Name)}
 	if l := labelsLine(m); l != "" {
 		lines = append(lines, l)
 	}
