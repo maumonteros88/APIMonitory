@@ -254,15 +254,54 @@ func TestCreateMonitor_InvalidURLScheme(t *testing.T) {
 	}
 }
 
+// gatedScheduler blocks RunManualCheck until release is closed, then reports
+// the id on called. It lets a test prove the handler responds without waiting
+// for the check.
+type gatedScheduler struct {
+	release chan struct{}
+	called  chan uuid.UUID
+}
+
+func (g gatedScheduler) RunManualCheck(_ context.Context, id uuid.UUID) (db.Monitor, error) {
+	<-g.release
+	g.called <- id
+	return db.Monitor{ID: id, Status: "up", AlertsEnabled: true}, nil
+}
+
+func (gatedScheduler) IsChecking(uuid.UUID) bool { return false }
+
 func TestCreateMonitor_Success(t *testing.T) {
-	mux := newTestMux(newFakeStore())
+	sched := gatedScheduler{release: make(chan struct{}), called: make(chan uuid.UUID, 1)}
+	mux := New(newFakeStore(), sched, context.Background(), time.Minute, time.UTC, testToken, events.NewHub(), time.Millisecond*20, testMaxGap, testCommit, testBuild)
 
 	req := authedRequest(http.MethodPost, "/api/monitors", strings.NewReader(`{"name":"My API","url":"https://example.com/health"}`))
 	rec := httptest.NewRecorder()
+	// The check is still blocked on the gate, so this returning at all shows
+	// the handler does not wait for it.
 	mux.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201, body=%s", rec.Code, rec.Body.String())
+	}
+	var got monitorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !got.Checking {
+		t.Errorf("checking = false, want true so the card shows it is being verified")
+	}
+	if got.Status != "pending" {
+		t.Errorf("status = %q, want pending (the first check has not completed)", got.Status)
+	}
+
+	close(sched.release)
+	select {
+	case id := <-sched.called:
+		if id.String() != got.ID {
+			t.Errorf("first check ran for %s, want %s", id, got.ID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first check was never started")
 	}
 }
 

@@ -352,22 +352,24 @@ func (a *api) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Run the first check synchronously so the 201 response already
-	// reflects the monitor's initial state instead of "pending".
-	if _, err := a.scheduler.RunManualCheck(r.Context(), created.ID); err != nil {
-		slog.Warn("httpapi: initial check failed", "monitor_id", created.ID, "error", err)
-	}
+	// Start the first check in the background so the 201 does not wait for a
+	// slow or failing URL (timeout plus retry can take ~20 s). The result
+	// reaches the browser through the SSE monitor event.
+	id := created.ID
+	go func() {
+		if _, err := a.scheduler.RunManualCheck(a.bgCtx, id); err != nil {
+			slog.Warn("httpapi: initial check failed", "monitor_id", id, "error", err)
+		}
+	}()
 
-	m, err := a.store.GetMonitor(r.Context(), created.ID)
+	mr, err := a.buildMonitorResponse(r.Context(), created, defaultHistoryDays)
 	if err != nil {
 		writeInternalError(w, err)
 		return
 	}
-	mr, err := a.buildMonitorResponse(r.Context(), m, defaultHistoryDays)
-	if err != nil {
-		writeInternalError(w, err)
-		return
-	}
+	// The goroutine may not have claimed the scheduler's in-flight guard yet,
+	// so IsChecking can still say false; the card must show "Verificando".
+	mr.Checking = true
 
 	writeJSON(w, http.StatusCreated, mr)
 }
