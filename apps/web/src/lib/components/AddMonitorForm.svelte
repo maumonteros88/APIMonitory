@@ -83,6 +83,10 @@
 		initial.monitor ? initial.monitor.environment : initial.environment
 	);
 
+	// Kept while the checkbox is hidden (any environment but prod), so
+	// editing a monitor never changes a flag the user can't see.
+	let alertsEnabled = $state(initial.monitor?.alertsEnabled ?? true);
+
 	let nameInput = $state<HTMLInputElement>();
 
 	const title = $derived.by(() => {
@@ -120,7 +124,8 @@
 			service: service.trim() || null,
 			company: companyField.value.trim() || null,
 			kind,
-			environment
+			environment,
+			alertsEnabled
 		});
 	}
 </script>
@@ -197,6 +202,13 @@
 			</div>
 		</div>
 	</div>
+
+	{#if environment === 'prod'}
+		<div class="field-check">
+			<input id="{uid}-alerts" type="checkbox" bind:checked={alertsEnabled} />
+			<label for="{uid}-alerts">Avisar a Slack si se cae o se recupera</label>
+		</div>
+	{/if}
 
 	<div class="field">
 		<label for="{uid}-service">Servicio <span class="optional">(opcional)</span></label>
@@ -375,6 +387,32 @@
 
 	textarea:focus {
 		padding: 9px 11px;
+	}
+
+	.field-check {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.field-check input {
+		width: 18px;
+		height: 18px;
+		padding: 0;
+		margin: 0;
+		flex-shrink: 0;
+		accent-color: var(--primary-500);
+		cursor: pointer;
+	}
+
+	.field-check input:focus-visible {
+		outline: 2px solid var(--primary-500);
+		outline-offset: 2px;
+	}
+
+	.field-check label {
+		font-weight: 400;
+		cursor: pointer;
 	}
 
 	input:disabled {

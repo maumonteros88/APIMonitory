@@ -31,6 +31,7 @@ function makeMonitor(
 		company,
 		kind,
 		environment,
+		alertsEnabled: true,
 		status: 'up',
 		checking: false,
 		lastCheck: null,

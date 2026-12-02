@@ -488,7 +488,8 @@
 					service: input.service,
 					company: input.company,
 					kind: input.kind,
-					environment: input.environment
+					environment: input.environment,
+					alertsEnabled: input.alertsEnabled
 				});
 				monitors = upsertMonitor(monitors, updated);
 			} else {

@@ -26,6 +26,7 @@ function makeMonitor(history: DayHistory[], uptimePercent: number | null = 99.5)
 		company: null,
 		kind: 'api',
 		environment: 'prod',
+		alertsEnabled: true,
 		status: 'up',
 		checking: false,
 		lastCheck: null,

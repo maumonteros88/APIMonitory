@@ -45,6 +45,8 @@ export interface Monitor {
 	company: string | null;
 	kind: MonitorKind;
 	environment: Environment | null;
+	/** Whether a prod monitor posts its down/recovered alerts to Slack. */
+	alertsEnabled: boolean;
 	status: 'pending' | 'up' | 'degraded' | 'down';
 	checking: boolean;
 	lastCheck: LastCheck | null;
@@ -68,6 +70,8 @@ export interface NewMonitorInput {
 	company?: string | null;
 	kind: MonitorKind;
 	environment: Environment | null;
+	/** Left out means true on the server. */
+	alertsEnabled?: boolean;
 }
 
 /** PATCH body: a label left out keeps its stored value; null clears service,
@@ -79,6 +83,8 @@ export interface MonitorDetailsInput {
 	company?: string | null;
 	kind?: MonitorKind;
 	environment?: Environment | null;
+	/** Left out keeps the stored value. */
+	alertsEnabled?: boolean;
 }
 
 export class ApiError extends Error {

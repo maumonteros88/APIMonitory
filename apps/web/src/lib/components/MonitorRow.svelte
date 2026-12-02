@@ -4,6 +4,7 @@
 	import { ago, statusMeta, uptimeLabel } from '$lib/format';
 	import { ENV_LABELS } from '$lib/grouping';
 	import Icon from './Icon.svelte';
+	import AlertsIndicator from './AlertsIndicator.svelte';
 	import UptimeBars from './UptimeBars.svelte';
 
 	// stacked: the two-column card layout, with the status and uptime on the
@@ -116,6 +117,7 @@
 <div class="row" class:stacked>
 	<div class="name-cell">
 		<span class="status-dot" style="background: {meta.dotColor}" aria-hidden="true"></span>
+		<AlertsIndicator {monitor} />
 		<button
 			type="button"
 			class="name"

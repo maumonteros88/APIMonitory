@@ -17,6 +17,7 @@
 	import type { Period } from '$lib/period';
 	import AssignCompanyButton from './AssignCompanyButton.svelte';
 	import Icon from './Icon.svelte';
+	import AlertsIndicator from './AlertsIndicator.svelte';
 	import PeriodSelect from './PeriodSelect.svelte';
 
 	// monitors are the ones visible under the filters, already carrying the
@@ -95,7 +96,10 @@
 			onclick={() => onCheck(m.id)}
 		>
 			<span class="segment-info">
-				<span class="segment-kind">{KIND_LABELS[seg.kind]}</span>
+				<span class="segment-kind-row">
+					<AlertsIndicator monitor={m} variant="board" />
+					<span class="segment-kind">{KIND_LABELS[seg.kind]}</span>
+				</span>
 				<span class="segment-status">{statusMeta(m.status).label}</span>
 			</span>
 			<span class="segment-stats">
@@ -176,7 +180,7 @@
 						<span class="tile-latency">{m.lastCheck ? `${m.lastCheck.latencyMs} ms` : ''}</span>
 					</div>
 					<div class="tile-mid">
-						<span class="tile-name">{m.name}</span>
+						<span class="tile-name"><AlertsIndicator monitor={m} variant="board" />{m.name}</span>
 						<span class="tile-uptime">{uptimeShort(m.uptimePercent)}</span>
 					</div>
 					<span class="tile-ago">{lastAgo(m)}</span>
@@ -365,6 +369,11 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
+	}
+
+	.segment-kind-row {
+		display: flex;
+		align-items: center;
 	}
 
 	.segment-stats {
