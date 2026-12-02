@@ -30,7 +30,8 @@ export interface IncidentsResponse {
 }
 
 /** What a monitor points at. Only a label for grouping: both kinds are probed
- * the same way (any 2xx response is up). */
+ * the same way (any 2xx response is up, unless the monitor has an
+ * expectedStatus). */
 export type MonitorKind = 'front' | 'api';
 
 export type Environment = 'dev' | 'qa' | 'prepro' | 'prod';
@@ -47,6 +48,9 @@ export interface Monitor {
 	environment: Environment | null;
 	/** Whether a prod monitor posts its down/recovered alerts to Slack. */
 	alertsEnabled: boolean;
+	/** The one HTTP status that counts as up (for services with no health
+	 * endpoint, e.g. 401). Null means any 2xx. */
+	expectedStatus: number | null;
 	status: 'pending' | 'up' | 'degraded' | 'down';
 	checking: boolean;
 	lastCheck: LastCheck | null;
@@ -72,10 +76,12 @@ export interface NewMonitorInput {
 	environment: Environment | null;
 	/** Left out means true on the server. */
 	alertsEnabled?: boolean;
+	/** Left out or null means any 2xx counts as up. */
+	expectedStatus?: number | null;
 }
 
 /** PATCH body: a label left out keeps its stored value; null clears service,
- * company or environment. */
+ * company, environment or expectedStatus (back to any 2xx). */
 export interface MonitorDetailsInput {
 	name: string;
 	description: string;
@@ -85,6 +91,8 @@ export interface MonitorDetailsInput {
 	environment?: Environment | null;
 	/** Left out keeps the stored value. */
 	alertsEnabled?: boolean;
+	/** Left out keeps the stored value; null clears it. */
+	expectedStatus?: number | null;
 }
 
 export class ApiError extends Error {

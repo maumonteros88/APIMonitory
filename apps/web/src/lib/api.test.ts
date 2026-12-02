@@ -20,6 +20,7 @@ function makeMonitor(id: string, at: string | null, history: DayHistory[] = []):
 		kind: 'api',
 		environment: null,
 		alertsEnabled: true,
+		expectedStatus: null,
 		status: 'up',
 		checking: false,
 		lastCheck: at ? { at, httpStatus: 200, latencyMs: 10, errorKind: '' } : null,

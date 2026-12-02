@@ -2,6 +2,7 @@
 	import { tick } from 'svelte';
 	import type { Monitor } from '$lib/api';
 	import { ago, statusMeta, uptimeLabel } from '$lib/format';
+	import { expectedStatusWarning } from '$lib/expectedStatus';
 	import { ENV_LABELS } from '$lib/grouping';
 	import Icon from './Icon.svelte';
 	import AlertsIndicator from './AlertsIndicator.svelte';
@@ -113,7 +114,7 @@
 </script>
 
 <div class="row" class:stacked>
-	<div class="name-cell">
+	<div class="name-cell" class:has-expected={monitor.expectedStatus !== null}>
 		<span class="status-dot" style="background: {meta.dotColor}" aria-hidden="true"></span>
 		<AlertsIndicator {monitor} />
 		<button
@@ -131,12 +132,22 @@
 		{#if showEnv}
 			<span class="env-badge env-{envBadge}">{envLabel}</span>
 		{/if}
+		{#if monitor.expectedStatus !== null}
+			{@const warning = expectedStatusWarning(monitor.expectedStatus)}
+			<span class="expected-chip" role="note" title={warning} aria-label={warning}>
+				<Icon name="error-warning-line" size={12} />
+				Válido: HTTP {monitor.expectedStatus}
+			</span>
+		{/if}
 		<div id={tipId} role="tooltip" class="tip" hidden={!tipOpen}>
 			<span class="tip-status" style="color: {meta.textColor}">
 				<span class="status-dot" style="background: {meta.dotColor}"></span>
 				{meta.label}
 			</span>
 			<span class="tip-last">{lastInfo}</span>
+			{#if monitor.expectedStatus !== null}
+				<span class="tip-expected">{expectedStatusWarning(monitor.expectedStatus)}</span>
+			{/if}
 			{#if monitor.description}<span class="tip-desc">{monitor.description}</span>{/if}
 			<div class="tip-target">
 				<span>{monitor.url}</span>
@@ -249,6 +260,31 @@
 		color: var(--fg-2);
 	}
 
+	/* Yellow, but from the "Degradada" text token so it stays readable in both
+	   themes (dark yellow on light, yellow on dark). */
+	.expected-chip {
+		flex-shrink: 0;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		font-size: 12px;
+		font-weight: 600;
+		line-height: 1.5;
+		padding: 0 6px;
+		border-radius: 4px;
+		border: 1px solid var(--m-warn-bd);
+		background: var(--m-warn-bg);
+		color: var(--m-warn-ink);
+		white-space: nowrap;
+	}
+
+	/* The chip is wider than the name column can spare: let it drop to its
+	   own line instead of squeezing the name down to nothing. */
+	.name-cell.has-expected {
+		flex-wrap: wrap;
+		row-gap: 4px;
+	}
+
 	.env-prod {
 		border-color: var(--m-ink);
 		background: var(--m-ink);
@@ -304,6 +340,11 @@
 	.tip-last {
 		font-size: 12px;
 		color: var(--fg-2);
+	}
+
+	.tip-expected {
+		font-size: 12px;
+		color: var(--m-warn-ink);
 	}
 
 	.tip-desc {

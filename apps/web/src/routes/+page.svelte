@@ -495,7 +495,8 @@
 					company: input.company,
 					kind: input.kind,
 					environment: input.environment,
-					alertsEnabled: input.alertsEnabled
+					alertsEnabled: input.alertsEnabled,
+					expectedStatus: input.expectedStatus
 				});
 				monitors = upsertMonitor(monitors, updated);
 			} else {

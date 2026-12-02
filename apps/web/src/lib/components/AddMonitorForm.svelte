@@ -2,6 +2,7 @@
 	import { onMount, untrack } from 'svelte';
 	import type { Environment, Monitor, MonitorKind, NewMonitorInput } from '$lib/api';
 	import { prefillCompany } from '$lib/companies';
+	import { parseExpectedStatus } from '$lib/expectedStatus';
 	import Icon from './Icon.svelte';
 
 	// When set, the form edits this monitor instead of creating a new one.
@@ -87,7 +88,12 @@
 	// editing a monitor never changes a flag the user can't see.
 	let alertsEnabled = $state(initial.monitor?.alertsEnabled ?? true);
 
+	// Kept as text so an empty field means "no expected status" (any 2xx).
+	let expectedStatus = $state(initial.monitor?.expectedStatus?.toString() ?? '');
+	let expectedStatusError = $state<string | null>(null);
+
 	let nameInput = $state<HTMLInputElement>();
+	let expectedStatusInput = $state<HTMLInputElement>();
 
 	const title = $derived.by(() => {
 		if (editingMonitor) return 'Editar monitor';
@@ -117,6 +123,12 @@
 
 	function handleSubmit(event: SubmitEvent) {
 		event.preventDefault();
+		const parsed = parseExpectedStatus(expectedStatus);
+		if (!parsed.ok) {
+			expectedStatusError = parsed.error;
+			expectedStatusInput?.focus();
+			return;
+		}
 		onSubmit({
 			name: name.trim(),
 			url: url.trim(),
@@ -125,7 +137,9 @@
 			company: companyField.value.trim() || null,
 			kind,
 			environment,
-			alertsEnabled
+			alertsEnabled,
+			// null (not left out) so editing a monitor can clear it.
+			expectedStatus: parsed.value
 		});
 	}
 </script>
@@ -201,6 +215,29 @@
 				{/each}
 			</div>
 		</div>
+	</div>
+
+	<div class="field">
+		<label for="{uid}-expected-status">Código HTTP esperado <span class="optional">(opcional)</span></label>
+		<input
+			id="{uid}-expected-status"
+			type="text"
+			inputmode="numeric"
+			placeholder="401"
+			maxlength="3"
+			autocomplete="off"
+			aria-describedby="{uid}-expected-status-help{expectedStatusError ? ` ${uid}-expected-status-error` : ''}"
+			aria-invalid={expectedStatusError ? true : undefined}
+			bind:value={expectedStatus}
+			bind:this={expectedStatusInput}
+			oninput={() => (expectedStatusError = null)}
+		/>
+		<span id="{uid}-expected-status-help" class="help">
+			Déjalo vacío para aceptar cualquier respuesta 2xx. Úsalo solo si el servicio no tiene health: por ejemplo 401 si responde así cuando está levantado.
+		</span>
+		{#if expectedStatusError}
+			<span id="{uid}-expected-status-error" class="field-error" role="alert">{expectedStatusError}</span>
+		{/if}
 	</div>
 
 	{#if environment === 'prod'}
@@ -358,6 +395,11 @@
 	.help {
 		font-size: 12px;
 		color: var(--fg-2);
+	}
+
+	.field-error {
+		font-size: 12px;
+		color: var(--m-bad-tx);
 	}
 
 	input,

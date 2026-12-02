@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Environment, Monitor, MonitorKind } from '$lib/api';
 	import { groupByCompany, type CompanyIndex } from '$lib/companies';
+	import { expectedStatusWarning } from '$lib/expectedStatus';
 	import { ago, statusMeta, tileStyle, uptimeShort } from '$lib/format';
 	import {
 		ENV_LABELS,
@@ -78,6 +79,13 @@
 		return m.lastCheck ? `Verificada ${ago(m.lastCheck.at)}` : 'Sin verificar';
 	}
 
+	// The button's tooltip: its action, plus the warning when the monitor only
+	// counts one specific HTTP status as up.
+	function checkTitle(m: Monitor): string {
+		const action = 'Verificar ahora';
+		return m.expectedStatus === null ? action : `${action}\n${expectedStatusWarning(m.expectedStatus)}`;
+	}
+
 	function segmentKey(seg: Segment): string {
 		return seg.monitor?.id ?? `missing-${seg.kind}`;
 	}
@@ -91,7 +99,7 @@
 			type="button"
 			class="segment"
 			class:compact
-			title="Verificar ahora"
+			title={checkTitle(m)}
 			style="background: {style.bg}; color: {style.fg}"
 			onclick={() => onCheck(m.id)}
 		>
@@ -171,7 +179,7 @@
 				<button
 					type="button"
 					class="tile"
-					title="Verificar ahora"
+					title={checkTitle(m)}
 					style="background: {style.bg}; color: {style.fg}"
 					onclick={() => onCheck(m.id)}
 				>
