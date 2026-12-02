@@ -226,11 +226,16 @@ func (s *Slack) downMessage(m db.Monitor) string {
 		lines = append(lines, "Desde: "+s.formatTime(m.LastCheckedAt.Time))
 	}
 	if m.LastErrorKind.Valid && m.LastErrorKind.String != "" {
+		reason := "Motivo: " + esc(m.LastErrorKind.String)
 		if m.LastErrorKind.String == "http_status" && m.LastHttpStatus.Valid {
-			lines = append(lines, fmt.Sprintf("Motivo: HTTP %d", m.LastHttpStatus.Int32))
-		} else {
-			lines = append(lines, "Motivo: "+esc(m.LastErrorKind.String))
+			reason = fmt.Sprintf("Motivo: HTTP %d", m.LastHttpStatus.Int32)
 		}
+		// A monitor that expects a specific status counts every other
+		// outcome as down, so say what it was waiting for.
+		if m.ExpectedStatus.Valid {
+			reason += fmt.Sprintf(" (se esperaba %d)", m.ExpectedStatus.Int32)
+		}
+		lines = append(lines, reason)
 	}
 	return strings.Join(lines, "\n")
 }

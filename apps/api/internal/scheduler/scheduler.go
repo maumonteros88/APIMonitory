@@ -181,7 +181,7 @@ func (s *Scheduler) probeAndPersist(ctx context.Context, m db.Monitor, scheduled
 	if !s.acquireSem(ctx) {
 		return
 	}
-	result := s.checker.Probe(ctx, m.Url)
+	result := s.checker.Probe(ctx, m.Url, int(m.ExpectedStatus.Int32))
 	s.releaseSem()
 
 	currentStatus := monitor.Status(m.Status)
@@ -195,7 +195,7 @@ func (s *Scheduler) probeAndPersist(ctx context.Context, m db.Monitor, scheduled
 		if !s.acquireSem(ctx) {
 			return
 		}
-		result = s.checker.Probe(ctx, m.Url)
+		result = s.checker.Probe(ctx, m.Url, int(m.ExpectedStatus.Int32))
 		s.releaseSem()
 	}
 

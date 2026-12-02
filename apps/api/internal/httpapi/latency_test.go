@@ -58,7 +58,7 @@ func decodeLatency(t *testing.T, rec *httptest.ResponseRecorder) latencyResponse
 func seedMonitors(s *fakeStore, names ...string) []uuid.UUID {
 	ids := make([]uuid.UUID, 0, len(names))
 	for _, n := range names {
-		m, _ := s.CreateMonitor(context.Background(), n, "", "https://example.com", defaultLabels, true)
+		m, _ := s.CreateMonitor(context.Background(), n, "", "https://example.com", defaultLabels, true, nil)
 		ids = append(ids, m.ID)
 	}
 	return ids

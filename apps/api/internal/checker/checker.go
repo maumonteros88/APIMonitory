@@ -54,10 +54,12 @@ func New(timeout time.Duration) *Checker {
 	}
 }
 
-// Probe issues a GET request against target and classifies the result. On
-// success it also best-effort extracts a "commit" field (see readCommit);
-// the raw body is otherwise never logged or returned.
-func (c *Checker) Probe(ctx context.Context, target string) monitor.ProbeResult {
+// Probe issues a GET request against target and classifies the result.
+// expectedStatus is the one HTTP status that counts as up; 0 means any 2xx.
+// Redirects are followed, so a 3xx is never observed as the final status. On
+// success it also best-effort extracts a "commit" field (see readCommit); the
+// raw body is otherwise never logged or returned.
+func (c *Checker) Probe(ctx context.Context, target string, expectedStatus int) monitor.ProbeResult {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return monitor.ProbeResult{ErrorKind: "other"}
@@ -75,7 +77,11 @@ func (c *Checker) Probe(ctx context.Context, target string) monitor.ProbeResult 
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
+	if expectedStatus != 0 {
+		ok = resp.StatusCode == expectedStatus
+	}
+	if ok {
 		return monitor.ProbeResult{
 			Success:    true,
 			HTTPStatus: resp.StatusCode,

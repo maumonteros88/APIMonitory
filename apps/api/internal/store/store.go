@@ -83,16 +83,19 @@ type MonitorLabels struct {
 // CreateMonitor inserts a new monitor in the pending state. alertsEnabled is
 // explicit (not a MonitorLabels field, which only organizes the dashboard):
 // Go's zero value is false, which would silently mute a new monitor.
-func (s *Store) CreateMonitor(ctx context.Context, name, description, url string, labels MonitorLabels, alertsEnabled bool) (db.Monitor, error) {
+// expectedStatus is the one HTTP status that counts as up; nil (stored as
+// NULL) means any 2xx.
+func (s *Store) CreateMonitor(ctx context.Context, name, description, url string, labels MonitorLabels, alertsEnabled bool, expectedStatus *int) (db.Monitor, error) {
 	return s.queries.CreateMonitor(ctx, db.CreateMonitorParams{
-		Name:          name,
-		Description:   description,
-		Url:           url,
-		Service:       optionalText(labels.Service),
-		Company:       optionalText(labels.Company),
-		Kind:          labels.Kind,
-		Environment:   optionalText(labels.Environment),
-		AlertsEnabled: alertsEnabled,
+		Name:           name,
+		Description:    description,
+		Url:            url,
+		Service:        optionalText(labels.Service),
+		Company:        optionalText(labels.Company),
+		Kind:           labels.Kind,
+		Environment:    optionalText(labels.Environment),
+		AlertsEnabled:  alertsEnabled,
+		ExpectedStatus: nullableInt4(expectedStatus),
 	})
 }
 
@@ -110,21 +113,22 @@ func (s *Store) GetMonitor(ctx context.Context, id uuid.UUID) (db.Monitor, error
 	return m, err
 }
 
-// UpdateMonitorDetails replaces a monitor's name, description, labels and
-// alerts flag.
+// UpdateMonitorDetails replaces a monitor's name, description, labels, alerts
+// flag and expected status (nil clears it back to "any 2xx").
 // Its URL is intentionally not editable here: changing the probe target is a
 // bigger behavioral change than a rename and isn't part of this operation.
 // Returns ErrNotFound if no monitor with that id exists.
-func (s *Store) UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels MonitorLabels, alertsEnabled bool) (db.Monitor, error) {
+func (s *Store) UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels MonitorLabels, alertsEnabled bool, expectedStatus *int) (db.Monitor, error) {
 	m, err := s.queries.UpdateMonitorDetails(ctx, db.UpdateMonitorDetailsParams{
-		ID:            id,
-		Name:          name,
-		Description:   description,
-		Service:       optionalText(labels.Service),
-		Company:       optionalText(labels.Company),
-		Kind:          labels.Kind,
-		Environment:   optionalText(labels.Environment),
-		AlertsEnabled: alertsEnabled,
+		ID:             id,
+		Name:           name,
+		Description:    description,
+		Service:        optionalText(labels.Service),
+		Company:        optionalText(labels.Company),
+		Kind:           labels.Kind,
+		Environment:    optionalText(labels.Environment),
+		AlertsEnabled:  alertsEnabled,
+		ExpectedStatus: nullableInt4(expectedStatus),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.Monitor{}, ErrNotFound
@@ -298,6 +302,14 @@ func optionalInt4(v int) pgtype.Int4 {
 		return pgtype.Int4{}
 	}
 	return pgtype.Int4{Int32: int32(v), Valid: true}
+}
+
+// nullableInt4 stores nil as NULL and any other value as-is, including 0.
+func nullableInt4(v *int) pgtype.Int4 {
+	if v == nil {
+		return pgtype.Int4{}
+	}
+	return pgtype.Int4{Int32: int32(*v), Valid: true}
 }
 
 // validInt4 always stores v: used for fields that are always measured

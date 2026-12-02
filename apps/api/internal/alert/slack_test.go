@@ -314,6 +314,38 @@ func TestSlack_DownReasonForOtherErrorKinds(t *testing.T) {
 	}
 }
 
+func TestSlack_DownReasonWithExpectedStatus(t *testing.T) {
+	tests := []struct {
+		name     string
+		kind     string
+		status   pgtype.Int4
+		expected pgtype.Int4
+		want     string
+	}{
+		{"wrong status", "http_status", pgtype.Int4{Int32: 200, Valid: true}, pgtype.Int4{Int32: 401, Valid: true}, "Motivo: HTTP 200 (se esperaba 401)"},
+		{"timeout", "timeout", pgtype.Int4{}, pgtype.Int4{Int32: 401, Valid: true}, "Motivo: timeout (se esperaba 401)"},
+		{"no expected status, wrong status", "http_status", pgtype.Int4{Int32: 503, Valid: true}, pgtype.Int4{}, "Motivo: HTTP 503"},
+		{"no expected status, timeout", "timeout", pgtype.Int4{}, pgtype.Int4{}, "Motivo: timeout"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wh := newWebhook(t, http.StatusOK, "ok")
+			m := prodMonitor()
+			m.LastErrorKind = text(tt.kind)
+			m.LastHttpStatus = tt.status
+			m.ExpectedStatus = tt.expected
+			st := &fakeStore{m: m}
+
+			NewSlack(st, wh.URL, testLoc).MonitorChecked(context.Background(), m.ID, monitor.StatusUp, monitor.StatusDown)
+
+			got := payloadText(t, wh.received()[0])
+			if lines := strings.Split(got, "\n"); lines[len(lines)-1] != tt.want {
+				t.Errorf("last line = %q, want %q:\n%s", lines[len(lines)-1], tt.want, got)
+			}
+		})
+	}
+}
+
 func TestSlack_RecoveredPayload(t *testing.T) {
 	t.Run("to up", func(t *testing.T) {
 		wh := newWebhook(t, http.StatusOK, "ok")

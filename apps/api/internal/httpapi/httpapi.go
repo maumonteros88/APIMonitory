@@ -27,10 +27,10 @@ import (
 // satisfied by *store.Store; tests use an in-memory fake so they don't
 // depend on Postgres.
 type Store interface {
-	CreateMonitor(ctx context.Context, name, description, url string, labels store.MonitorLabels, alertsEnabled bool) (db.Monitor, error)
+	CreateMonitor(ctx context.Context, name, description, url string, labels store.MonitorLabels, alertsEnabled bool, expectedStatus *int) (db.Monitor, error)
 	ListMonitors(ctx context.Context) ([]db.Monitor, error)
 	GetMonitor(ctx context.Context, id uuid.UUID) (db.Monitor, error)
-	UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels store.MonitorLabels, alertsEnabled bool) (db.Monitor, error)
+	UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels store.MonitorLabels, alertsEnabled bool, expectedStatus *int) (db.Monitor, error)
 	AssignServiceCompany(ctx context.Context, service, company string) (int64, error)
 	DeleteMonitor(ctx context.Context, id uuid.UUID) error
 	ListDailyStatsSince(ctx context.Context, id uuid.UUID, since time.Time) ([]db.DailyStat, error)
@@ -160,21 +160,23 @@ type monitorsResponse struct {
 }
 
 type monitorResponse struct {
-	ID            string       `json:"id"`
-	Name          string       `json:"name"`
-	Description   string       `json:"description"`
-	URL           string       `json:"url"`
-	Service       *string      `json:"service"`
-	Company       *string      `json:"company"`
-	Kind          string       `json:"kind"`
-	Environment   *string      `json:"environment"`
-	AlertsEnabled bool         `json:"alertsEnabled"`
-	Status        string       `json:"status"`
-	Checking      bool         `json:"checking"`
-	LastCheck     *lastCheck   `json:"lastCheck"`
-	Commit        *string      `json:"commit"`
-	UptimePercent *float64     `json:"uptimePercent"`
-	History       []historyDay `json:"history"`
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	Description   string  `json:"description"`
+	URL           string  `json:"url"`
+	Service       *string `json:"service"`
+	Company       *string `json:"company"`
+	Kind          string  `json:"kind"`
+	Environment   *string `json:"environment"`
+	AlertsEnabled bool    `json:"alertsEnabled"`
+	// ExpectedStatus is the one HTTP status that counts as up; null means any 2xx.
+	ExpectedStatus *int         `json:"expectedStatus"`
+	Status         string       `json:"status"`
+	Checking       bool         `json:"checking"`
+	LastCheck      *lastCheck   `json:"lastCheck"`
+	Commit         *string      `json:"commit"`
+	UptimePercent  *float64     `json:"uptimePercent"`
+	History        []historyDay `json:"history"`
 }
 
 type lastCheck struct {
@@ -262,6 +264,18 @@ type createMonitorRequest struct {
 	Environment *string `json:"environment"`
 	// AlertsEnabled: absent (or null) means true.
 	AlertsEnabled *bool `json:"alertsEnabled"`
+	// ExpectedStatus: absent (or null) means any 2xx counts as up.
+	ExpectedStatus *int `json:"expectedStatus"`
+}
+
+// errExpectedStatusRange is the 400 message for an expected status that is
+// not a final response code a probe can observe. 3xx is excluded because the
+// probe's HTTP client follows redirects, and 1xx because it is never final.
+const errExpectedStatusRange = "El código esperado debe estar entre 200 y 299 o entre 400 y 599"
+
+// validExpectedStatus reports whether v (nil meaning "any 2xx") is acceptable.
+func validExpectedStatus(v *int) bool {
+	return v == nil || (*v >= 200 && *v <= 299) || (*v >= 400 && *v <= 599)
 }
 
 // maxServiceLength caps a monitor's service name and company, in characters
@@ -346,7 +360,12 @@ func (a *api) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 		alertsEnabled = *req.AlertsEnabled
 	}
 
-	created, err := a.store.CreateMonitor(r.Context(), name, req.Description, req.URL, labels, alertsEnabled)
+	if !validExpectedStatus(req.ExpectedStatus) {
+		writeError(w, http.StatusBadRequest, errExpectedStatusRange)
+		return
+	}
+
+	created, err := a.store.CreateMonitor(r.Context(), name, req.Description, req.URL, labels, alertsEnabled, req.ExpectedStatus)
 	if err != nil {
 		writeInternalError(w, err)
 		return
@@ -383,6 +402,8 @@ type updateMonitorRequest struct {
 	Environment optionalString `json:"environment"`
 	// AlertsEnabled: absent (or null) keeps the stored value.
 	AlertsEnabled *bool `json:"alertsEnabled"`
+	// ExpectedStatus: absent keeps the stored value, null clears it (any 2xx).
+	ExpectedStatus optionalInt `json:"expectedStatus"`
 }
 
 // optionalString is a PATCH body field that tells an absent field (Set is
@@ -411,9 +432,31 @@ func (o optionalString) apply(current string) string {
 	return *o.Value
 }
 
+// optionalInt is optionalString's counterpart for numbers: Set is false for
+// an absent field, and true with a nil Value for an explicit null.
+type optionalInt struct {
+	Set   bool
+	Value *int
+}
+
+func (o *optionalInt) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	return json.Unmarshal(data, &o.Value)
+}
+
+// apply returns current when the field was absent, nil when it was null, and
+// the sent value otherwise.
+func (o optionalInt) apply(current *int) *int {
+	if !o.Set {
+		return current
+	}
+	return o.Value
+}
+
 // handleUpdateMonitor renames a monitor, changes its description and sets
-// any of its labels (service, company, kind, environment) present in the body; a
-// label absent from the body keeps its stored value. Its URL is deliberately
+// any of its labels (service, company, kind, environment) and its expected
+// status present in the body; a field absent from the body keeps its stored
+// value. Its URL is deliberately
 // not editable here (see Store.UpdateMonitorDetails).
 func (a *api) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseMonitorID(w, r)
@@ -457,7 +500,18 @@ func (a *api) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 		alertsEnabled = *req.AlertsEnabled
 	}
 
-	m, err := a.store.UpdateMonitorDetails(r.Context(), id, name, req.Description, labels, alertsEnabled)
+	var currentExpected *int
+	if current.ExpectedStatus.Valid {
+		v := int(current.ExpectedStatus.Int32)
+		currentExpected = &v
+	}
+	expectedStatus := req.ExpectedStatus.apply(currentExpected)
+	if !validExpectedStatus(expectedStatus) {
+		writeError(w, http.StatusBadRequest, errExpectedStatusRange)
+		return
+	}
+
+	m, err := a.store.UpdateMonitorDetails(r.Context(), id, name, req.Description, labels, alertsEnabled, expectedStatus)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "El monitor no existe")
@@ -620,6 +674,10 @@ func buildMonitorResponseFromStats(m db.Monitor, days int, today time.Time, stat
 		Checking:    checking,
 	}
 	resp.AlertsEnabled = m.AlertsEnabled
+	if m.ExpectedStatus.Valid {
+		v := int(m.ExpectedStatus.Int32)
+		resp.ExpectedStatus = &v
+	}
 	if m.Service.Valid {
 		resp.Service = &m.Service.String
 	}

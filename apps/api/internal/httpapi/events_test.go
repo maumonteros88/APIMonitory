@@ -201,7 +201,7 @@ func TestHandleEvents_ClientDisconnectUnsubscribes(t *testing.T) {
 
 func TestPublisher_MonitorChecked_PublishesWithCheckingFalse(t *testing.T) {
 	s := newFakeStore()
-	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true)
+	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true, nil)
 
 	hub := events.NewHub()
 	ch := hub.Subscribe()
@@ -241,7 +241,7 @@ func TestPublisher_MonitorChecked_PublishesWithCheckingFalse(t *testing.T) {
 // the full defaultHistoryDays window.
 func TestPublisher_MonitorChecked_TrimsHistoryToRecentDays(t *testing.T) {
 	s := newFakeStore()
-	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true)
+	created, _ := s.CreateMonitor(context.Background(), "My API", "", "https://example.com", defaultLabels, true, nil)
 
 	today := time.Now().UTC()
 	yesterday := today.AddDate(0, 0, -1)
@@ -281,7 +281,7 @@ func TestPublisher_MonitorChecked_TrimsHistoryToRecentDays(t *testing.T) {
 func TestPublisher_MonitorChecked_IncludesLabels(t *testing.T) {
 	s := newFakeStore()
 	created, _ := s.CreateMonitor(context.Background(), "Backoffice Web", "", "https://example.com",
-		store.MonitorLabels{Service: "Backoffice", Kind: "front", Environment: "dev"}, true)
+		store.MonitorLabels{Service: "Backoffice", Kind: "front", Environment: "dev"}, true, nil)
 
 	hub := events.NewHub()
 	ch := hub.Subscribe()

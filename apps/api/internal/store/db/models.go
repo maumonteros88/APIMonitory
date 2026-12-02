@@ -48,4 +48,5 @@ type Monitor struct {
 	Environment         pgtype.Text        `db:"environment" json:"environment"`
 	Company             pgtype.Text        `db:"company" json:"company"`
 	AlertsEnabled       bool               `db:"alerts_enabled" json:"alerts_enabled"`
+	ExpectedStatus      pgtype.Int4        `db:"expected_status" json:"expected_status"`
 }
