@@ -103,12 +103,15 @@
 			style="background: {style.bg}; color: {style.fg}"
 			onclick={() => onCheck(m.id)}
 		>
-			<span class="segment-info">
-				<span class="segment-kind-row">
-					<AlertsIndicator monitor={m} variant="board" />
+			<!-- The bell sits in its own column, centered on both text lines:
+			     inline with the 12px kind label it made that line taller and
+			     crowded the segment's top edge. -->
+			<span class="segment-main">
+				<AlertsIndicator monitor={m} />
+				<span class="segment-info">
 					<span class="segment-kind">{KIND_LABELS[seg.kind]}</span>
+					<span class="segment-status">{statusMeta(m.status).label}</span>
 				</span>
-				<span class="segment-status">{statusMeta(m.status).label}</span>
 			</span>
 			<span class="segment-stats">
 				<span class="segment-uptime">{uptimeShort(m.uptimePercent)}</span>
@@ -379,9 +382,11 @@
 		gap: 2px;
 	}
 
-	.segment-kind-row {
+	.segment-main {
 		display: flex;
 		align-items: center;
+		gap: 10px;
+		min-width: 0;
 	}
 
 	.segment-stats {
