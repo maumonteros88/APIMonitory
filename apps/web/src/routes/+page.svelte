@@ -47,6 +47,7 @@
 	import AddMonitorForm from '$lib/components/AddMonitorForm.svelte';
 	import AssignCompanyDialog from '$lib/components/AssignCompanyDialog.svelte';
 	import ChartView from '$lib/components/ChartView.svelte';
+	import DeleteMonitorDialog from '$lib/components/DeleteMonitorDialog.svelte';
 	import FilterBar from '$lib/components/FilterBar.svelte';
 	import FilterRail from '$lib/components/FilterRail.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -144,6 +145,11 @@
 	let assignService = $state<string | null>(null);
 	let assignError = $state<string | null>(null);
 	let assignSubmitting = $state(false);
+
+	// The monitor the "Eliminar" confirmation dialog is asking about.
+	let deleteTarget = $state<Monitor | null>(null);
+	let deleteError = $state<string | null>(null);
+	let deleteSubmitting = $state(false);
 
 	let theme = $state<'light' | 'dark'>('light');
 	let view = $state<View>('list');
@@ -548,12 +554,33 @@
 		}
 	}
 
-	async function handleDelete(id: string) {
+	function handleDelete(id: string) {
+		const monitor = monitors.find((m) => m.id === id);
+		if (!monitor) return;
+		deleteError = null;
+		deleteTarget = monitor;
+	}
+
+	function closeDelete() {
+		deleteTarget = null;
+		deleteError = null;
+	}
+
+	async function handleDeleteSubmit() {
+		if (deleteTarget === null) return;
+		const id = deleteTarget.id;
+		deleteSubmitting = true;
+		deleteError = null;
 		try {
 			await deleteMonitor(id);
 			monitors = monitors.filter((m) => m.id !== id);
+			closeDelete();
 		} catch (err) {
-			if (!(err instanceof UnauthorizedError)) console.error('delete failed', err);
+			// The token gate takes over on a 401, so there is nothing to show.
+			if (err instanceof UnauthorizedError) closeDelete();
+			else deleteError = err instanceof Error ? err.message : 'Ocurrió un error inesperado';
+		} finally {
+			deleteSubmitting = false;
 		}
 	}
 
@@ -782,6 +809,16 @@
 				submitting={assignSubmitting}
 				onCancel={closeAssignCompany}
 				onSubmit={handleAssignSubmit}
+			/>
+		{/if}
+
+		{#if deleteTarget !== null}
+			<DeleteMonitorDialog
+				name={deleteTarget.name}
+				error={deleteError}
+				submitting={deleteSubmitting}
+				onCancel={closeDelete}
+				onSubmit={handleDeleteSubmit}
 			/>
 		{/if}
 

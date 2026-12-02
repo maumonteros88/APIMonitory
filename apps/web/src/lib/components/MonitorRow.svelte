@@ -108,9 +108,7 @@
 
 	function handleDelete() {
 		closeMenu(true);
-		if (confirm(`¿Eliminar ${monitor.name}?`)) {
-			onDelete(monitor.id);
-		}
+		onDelete(monitor.id);
 	}
 </script>
 
