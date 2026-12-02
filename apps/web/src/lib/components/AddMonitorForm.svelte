@@ -274,9 +274,14 @@
 	{/if}
 
 	<div class="form-actions">
-		<button type="button" class="ghost" onclick={onCancel}>Cancelar</button>
-		<button type="submit" class="primary" disabled={submitting}>
-			{editingMonitor ? 'Guardar cambios' : 'Guardar monitor'}
+		<button type="button" class="ghost" disabled={submitting} onclick={onCancel}>Cancelar</button>
+		<button type="submit" class="primary" disabled={submitting} aria-busy={submitting}>
+			{#if submitting}
+				<span class="spinner" aria-hidden="true"></span>
+				Guardando…
+			{:else}
+				{editingMonitor ? 'Guardar cambios' : 'Guardar monitor'}
+			{/if}
 		</button>
 	</div>
 </form>
@@ -473,18 +478,54 @@
 		cursor: pointer;
 	}
 
+	.form-actions button:disabled {
+		opacity: 0.6;
+		cursor: not-allowed;
+	}
+
 	.ghost {
 		background: none;
 		color: var(--m-ink);
 	}
 
 	.primary {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
 		padding: 0 20px;
 		background: var(--primary-500);
 		color: #fff;
 	}
 
-	.primary:hover {
+	.primary:hover:not(:disabled) {
 		background: var(--primary-700);
+	}
+
+	/* While saving, the button shows progress rather than "not allowed". */
+	.form-actions .primary:disabled {
+		cursor: progress;
+	}
+
+	.spinner {
+		width: 14px;
+		height: 14px;
+		box-sizing: border-box;
+		border: 2px solid currentColor;
+		border-right-color: transparent;
+		border-radius: 50%;
+		animation: spin 0.7s linear infinite;
+	}
+
+	@keyframes spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	/* No motion: the "Guardando…" text alone says it is working. */
+	@media (prefers-reduced-motion: reduce) {
+		.spinner {
+			display: none;
+		}
 	}
 </style>
