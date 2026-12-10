@@ -74,7 +74,7 @@ const DAY_COLORS: Record<DayState, string> = {
 	none: 'var(--m-none)',
 	op: '#289B4F',
 	deg: '#FFC700',
-	part: '#FF6C3B',
+	part: '#FF8A1F',
 	major: '#DF4730'
 };
 
