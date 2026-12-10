@@ -32,8 +32,9 @@
 	{#each history as day (day.date)}
 		<div
 			class="bar"
+			class:hovered={hoveredDate === day.date}
 			role="presentation"
-			style="background: {hoveredDate === day.date ? 'var(--m-none)' : dayColor(day.state)}"
+			style="background: {dayColor(day.state)}"
 			onmouseenter={(event) => showTooltip(day, event)}
 			onmousemove={moveTooltip}
 		></div>
@@ -54,6 +55,11 @@
 		flex: 1;
 		border-radius: 2px;
 		cursor: pointer;
-		transition: background-color 120ms ease;
+	}
+
+	/* The hovered day keeps its color; a ring marks it instead. */
+	.bar.hovered {
+		outline: 2px solid var(--fg-1);
+		outline-offset: 1px;
 	}
 </style>
