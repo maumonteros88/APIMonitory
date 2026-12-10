@@ -27,6 +27,7 @@
 	} from '$lib/chart';
 	import { WORST_DOT } from '$lib/filters';
 	import { ENV_LABELS } from '$lib/grouping';
+	import VeilLoader from './VeilLoader.svelte';
 
 	// data is the last response for the current range, or null; loading and
 	// failed describe the latest request (see cardState).
@@ -159,7 +160,10 @@
 	{#if phase !== 'ready'}
 		<div class="placeholder" style="height: {PLOT_HEIGHT + 24 + series.length * 16}px">
 			{#if phase === 'loading'}
-				<span>Cargando…</span>
+				<span class="visually-hidden">Cargando…</span>
+				<div class="veil" aria-hidden="true">
+					<VeilLoader dot={4} radius={4} feather={6} />
+				</div>
 			{:else}
 				<span>No se pudo cargar la latencia</span>
 				<button type="button" class="retry" onclick={onRetry}>Reintentar</button>
@@ -404,6 +408,13 @@
 		background: var(--m-soft);
 		font-size: 12px;
 		color: var(--m-sub-tx);
+	}
+
+	/* Fills the placeholder (its height is set inline). */
+	.veil {
+		align-self: stretch;
+		flex: 1;
+		min-height: 0;
 	}
 
 	.chart {

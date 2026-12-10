@@ -265,6 +265,10 @@ pre,
 	   magenta is under 3:1, so lines always carry a text label too. */
 	--m-series-front: #2a78d6;
 	--m-series-api: #e87ba4;
+	/* Loading veil (VeilLoader). The element only parses hex, so no var()
+	   references: the wrapper resolves these with getComputedStyle. */
+	--veil-base: #eef0f5;
+	--veil-light: #6f7687;
 }
 
 html[data-theme='dark'] {
@@ -292,6 +296,8 @@ html[data-theme='dark'] {
 	--m-warn-ink: #ffd84d;
 	--m-series-front: #3987e5;
 	--m-series-api: #d55181;
+	--veil-base: #23282d;
+	--veil-light: #aeb8c4;
 }
 
 body {

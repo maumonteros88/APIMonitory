@@ -51,6 +51,7 @@
 	import FilterBar from '$lib/components/FilterBar.svelte';
 	import FilterRail from '$lib/components/FilterRail.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import LoadingSkeleton from '$lib/components/LoadingSkeleton.svelte';
 	import MonitorBoard from '$lib/components/MonitorBoard.svelte';
 	import MonitorList from '$lib/components/MonitorList.svelte';
 	import StatusBanner from '$lib/components/StatusBanner.svelte';
@@ -755,6 +756,13 @@
 							</div>
 						</div>
 					</section>
+				{:else if !hasLoadedOnce}
+					<LoadingSkeleton
+						{view}
+						{env}
+						twoColumns={twoColumnList.current}
+						withScope={wideLayout.current}
+					/>
 				{:else if hasLoadedOnce && visibleMonitors.length === 0}
 					<section class="monitor-list-section">
 						<div class="monitor-list">
@@ -830,7 +838,12 @@
 {/if}
 
 <style>
+	/* At least the viewport's height, so a short page (the loading skeleton,
+	   an empty state) still fills the window and the footer sits at the
+	   bottom instead of right under the content. */
 	.page {
+		box-sizing: border-box;
+		min-height: 100dvh;
 		max-width: 1760px;
 		margin: 0 auto;
 		padding: 48px 24px 80px;
@@ -1054,6 +1067,7 @@
 	}
 
 	.build-info {
+		margin-top: auto;
 		text-align: center;
 		font-size: 12px;
 		color: var(--fg-3);
