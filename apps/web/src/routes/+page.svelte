@@ -957,7 +957,7 @@
 	.page {
 		box-sizing: border-box;
 		min-height: 100dvh;
-		max-width: 1760px;
+		max-width: 2400px;
 		margin: 0 auto;
 		padding: 48px 24px 80px;
 		display: flex;
