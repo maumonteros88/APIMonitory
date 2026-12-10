@@ -7,6 +7,7 @@
 		RANGE_INFO,
 		REFRESH_MS,
 		buildChartGroups,
+		chartColumns,
 		formatAge,
 		parseLatencyRange,
 		staleAfterMs,
@@ -57,6 +58,11 @@
 	let now = $state(Date.now());
 
 	const groups = $derived(buildChartGroups(monitors));
+	// The service groups share one grid of card columns. Each group spans as
+	// many columns as it has cards (up to all of them), so groups with one or
+	// two cards sit side by side instead of leaving the rest of a row empty.
+	let viewWidth = $state(0);
+	const columns = $derived(chartColumns(viewWidth));
 	const layout = $derived(
 		companies.enabled
 			? groupByCompany(groups, companies, (group) => group.cards.reduce((sum, card) => sum + card.monitors.length, 0))
@@ -178,7 +184,8 @@
 </script>
 
 {#snippet serviceGroup(group: ChartGroup)}
-	<section class="group">
+	{@const span = Math.min(group.cards.length, columns)}
+	<section class="group" style="grid-column: span {span}">
 		<div class="group-header">
 			<span class="group-dot" style="background: {WORST_DOT[group.worst]}" aria-hidden="true"></span>
 			<svelte:element this={layout ? 'h3' : 'h2'} class="group-title" class:unassigned={group.service === null}>
@@ -186,7 +193,7 @@
 			</svelte:element>
 			<span class="group-meta tone-{group.meta.tone}">{group.meta.text}</span>
 		</div>
-		<div class="cards">
+		<div class="cards" style="grid-template-columns: repeat({span}, minmax(0, 1fr))">
 			{#each group.cards as card (card.key)}
 				<LatencyCard
 					{card}
@@ -202,7 +209,7 @@
 	</section>
 {/snippet}
 
-<section class="chart-view">
+<section class="chart-view" bind:clientWidth={viewWidth}>
 	<div class="chart-header">
 		<div class="titles">
 			<span class="title">Latencia y estado</span>
@@ -262,18 +269,26 @@
 					</h2>
 					<span class="group-meta">{section.meta}</span>
 				</div>
-				{#each section.items as group (group.key)}
-					{@render serviceGroup(group)}
-				{/each}
+				<div class="groups" style="--columns: {columns}">
+					{#each section.items as group (group.key)}
+						{@render serviceGroup(group)}
+					{/each}
+				</div>
 			</section>
 		{/each}
-		{#each layout.noService as group (group.key)}
-			{@render serviceGroup(group)}
-		{/each}
+		{#if layout.noService.length > 0}
+			<div class="groups" style="--columns: {columns}">
+				{#each layout.noService as group (group.key)}
+					{@render serviceGroup(group)}
+				{/each}
+			</div>
+		{/if}
 	{:else}
-		{#each groups as group (group.key)}
-			{@render serviceGroup(group)}
-		{/each}
+		<div class="groups" style="--columns: {columns}">
+			{#each groups as group (group.key)}
+				{@render serviceGroup(group)}
+			{/each}
+		</div>
 	{/if}
 </section>
 
@@ -411,10 +426,20 @@
 		outline-offset: 2px;
 	}
 
+	/* Columns come from chartColumns (440px cards, 16px apart). A group's
+	   cards use the same gap, so its N inner columns match the N it spans. */
+	.groups {
+		display: grid;
+		grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+		gap: 24px 16px;
+		align-items: start;
+	}
+
 	.group {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
+		min-width: 0;
 	}
 
 	.group-header {
@@ -470,11 +495,8 @@
 		color: var(--m-warn-ink);
 	}
 
-	/* min() keeps a single full-width column on a phone instead of a 440px
-	   column that would scroll the page sideways. */
 	.cards {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(min(440px, 100%), 1fr));
 		gap: 16px;
 		align-items: start;
 	}

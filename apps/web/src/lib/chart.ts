@@ -112,6 +112,16 @@ export function cardState(ids: string[], data: LatencyData | null, loading: bool
 
 // ---------- Cards ----------
 
+/** Narrowest a latency card gets, and the gap between cards. */
+export const CARD_MIN_WIDTH = 440;
+export const CARD_GAP = 16;
+
+/** Columns of the chart grid: as many cards as fit in width, at least one
+ * (a phone gets a single full-width column). */
+export function chartColumns(width: number): number {
+	return Math.max(1, Math.floor((width + CARD_GAP) / (CARD_MIN_WIDTH + CARD_GAP)));
+}
+
 export interface GroupMeta {
 	text: string;
 	tone: 'bad' | 'warn' | 'plain';

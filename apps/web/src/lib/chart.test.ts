@@ -7,6 +7,7 @@ import {
 	cardState,
 	cardSummary,
 	chartAriaLabel,
+	chartColumns,
 	downBucketsLabel,
 	formatAge,
 	formatAxisMs,
@@ -74,6 +75,21 @@ describe('parseLatencyRange', () => {
 		expect(parseLatencyRange('30d')).toBe('30d');
 		expect(parseLatencyRange(null)).toBe('24h');
 		expect(parseLatencyRange('90d')).toBe('24h');
+	});
+});
+
+describe('chartColumns', () => {
+	it.each([
+		[0, 1],
+		[375, 1],
+		[895, 1],
+		[896, 2],
+		[1384, 3],
+		[1807, 3],
+		[1808, 4],
+		[2024, 4]
+	])('fits %ipx into %i columns of 440px cards 16px apart', (width, columns) => {
+		expect(chartColumns(width)).toBe(columns);
 	});
 });
 
