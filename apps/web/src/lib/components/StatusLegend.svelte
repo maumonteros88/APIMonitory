@@ -109,9 +109,12 @@
 		flex: none;
 	}
 
+	/* Same 10px box as the dot: the line sits under the dot's center and the
+	   labels of both rows start at the same x. */
 	.swatch {
 		width: 6px;
 		height: 16px;
+		margin-inline: 2px;
 		border-radius: 2px;
 		flex: none;
 	}
