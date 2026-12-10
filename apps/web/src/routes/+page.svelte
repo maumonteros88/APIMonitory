@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import {
 		PUBLIC_API_VERSION,
@@ -28,6 +28,13 @@
 		type NewMonitorInput
 	} from '$lib/api';
 	import { getToken, setToken } from '$lib/auth';
+	import {
+		checkAllProgress,
+		checkAllSummary,
+		checkAllTimeoutSummary,
+		snapshotChecks,
+		type CheckAllSummary
+	} from '$lib/checkAll';
 	import { applyServiceCompany, buildCompanyIndex, companyNames, toggleCompany } from '$lib/companies';
 	import { ago } from '$lib/format';
 	import {
@@ -57,6 +64,7 @@
 	import StatusBanner from '$lib/components/StatusBanner.svelte';
 	import StatusLegend from '$lib/components/StatusLegend.svelte';
 	import ThemeToggle from '$lib/components/ThemeToggle.svelte';
+	import Toast from '$lib/components/Toast.svelte';
 	import TokenGate from '$lib/components/TokenGate.svelte';
 
 	// The poll is now just a reconciliation safety net, and as of the
@@ -78,6 +86,14 @@
 	const ENV_KEY = 'apimonitory_env';
 	const SERVICES_KEY = 'apimonitory_services';
 	const DAYS_KEY = 'apimonitory_days';
+	// "Verificar todas": keeps the busy state at least this long (a local
+	// check can finish in a few ms and a flash looks broken), gives up
+	// waiting for results after the timeout (a failing check takes ~20s), and
+	// leaves the toast up for a while that depends on how bad the news is.
+	const CHECK_ALL_MIN_MS = 600;
+	const CHECK_ALL_TIMEOUT_MS = 60000;
+	const TOAST_OK_MS = 6000;
+	const TOAST_ALERT_MS = 10000;
 	const BOARD_PREFILL_NOTE = 'Servicio, tipo y ambiente vienen de la tarjeta. Solo falta el nombre y la URL.';
 
 	// Viewport, not container, breakpoints. The rail is a page-level layout
@@ -152,6 +168,15 @@
 	let deleteError = $state<string | null>(null);
 	let deleteSubmitting = $state(false);
 
+	// The active "Verificar todas" run: each monitor's last check time at the
+	// click. Raw because it is only ever replaced, never mutated.
+	let checkAllRun = $state.raw<{ baseline: Map<string, string | null> } | null>(null);
+	let checkAllMinElapsed = $state(false);
+	let toast = $state<CheckAllSummary | null>(null);
+	const checkAllProgressNow = $derived(
+		checkAllRun ? checkAllProgress(checkAllRun.baseline, monitors) : null
+	);
+
 	let theme = $state<'light' | 'dark'>('dark');
 	let view = $state<View>('list');
 	let env = $state<EnvFilter>('all');
@@ -183,10 +208,22 @@
 		if (pruned !== services) setServices(pruned);
 	});
 
+	// Ends the run as soon as every monitor has reported and the minimum
+	// busy time has passed. A run that never completes ends by its timeout.
+	$effect(() => {
+		if (checkAllRun === null || checkAllProgressNow === null || !checkAllMinElapsed) return;
+		if (checkAllProgressNow.done < checkAllProgressNow.total) return;
+		const run = checkAllRun;
+		untrack(() => finishCheckAll(run));
+	});
+
 	let pollHandle: ReturnType<typeof setInterval> | undefined;
 	let nowTickHandle: ReturnType<typeof setInterval> | undefined;
 	let eventsClose: (() => void) | null = null;
 	let hiddenTeardownHandle: ReturnType<typeof setTimeout> | undefined;
+	let checkAllMinHandle: ReturnType<typeof setTimeout> | undefined;
+	let checkAllTimeoutHandle: ReturnType<typeof setTimeout> | undefined;
+	let toastHandle: ReturnType<typeof setTimeout> | undefined;
 	// Shared across every caller that wants a full 90-day resync (initial
 	// load, token gate, visibility recovery, a needsResync escalation from
 	// the recent poll or an SSE delta) so concurrent callers around the same
@@ -442,6 +479,8 @@
 	function handleUnauthorized() {
 		stopPolling();
 		stopEvents();
+		clearCheckAll();
+		clearToast();
 		authenticated = false;
 		monitors = [];
 		hasLoadedOnce = false;
@@ -586,11 +625,67 @@
 		}
 	}
 
+	function clearToast() {
+		if (toastHandle) clearTimeout(toastHandle);
+		toastHandle = undefined;
+		toast = null;
+	}
+
+	// A new toast replaces the old one and restarts the timer.
+	function showToast(next: CheckAllSummary) {
+		if (toastHandle) clearTimeout(toastHandle);
+		toast = next;
+		toastHandle = setTimeout(clearToast, next.tone === 'ok' ? TOAST_OK_MS : TOAST_ALERT_MS);
+	}
+
+	function clearCheckAll() {
+		if (checkAllMinHandle) clearTimeout(checkAllMinHandle);
+		if (checkAllTimeoutHandle) clearTimeout(checkAllTimeoutHandle);
+		checkAllMinHandle = undefined;
+		checkAllTimeoutHandle = undefined;
+		checkAllRun = null;
+		checkAllMinElapsed = false;
+	}
+
+	function finishCheckAll(run: NonNullable<typeof checkAllRun>) {
+		if (checkAllRun !== run) return;
+		const { done, total } = checkAllProgress(run.baseline, monitors);
+		showToast(
+			done >= total ? checkAllSummary(run.baseline, monitors) : checkAllTimeoutSummary(run.baseline, monitors)
+		);
+		clearCheckAll();
+	}
+
+	async function handleCheckAllTimeout(run: NonNullable<typeof checkAllRun>) {
+		// Reconciles `checking` and any result the stream missed.
+		await loadMonitors();
+		finishCheckAll(run);
+	}
+
 	async function handleCheckAll() {
+		if (checkAllRun !== null || monitors.length === 0) return;
+		const run = { baseline: snapshotChecks(monitors) };
+		checkAllRun = run;
+		checkAllMinElapsed = false;
+		checkAllMinHandle = setTimeout(() => {
+			checkAllMinElapsed = true;
+		}, CHECK_ALL_MIN_MS);
+		checkAllTimeoutHandle = setTimeout(() => void handleCheckAllTimeout(run), CHECK_ALL_TIMEOUT_MS);
+		monitors = monitors.map((m) => ({ ...m, checking: true }));
 		try {
 			await checkAllMonitors();
 		} catch (err) {
-			if (!(err instanceof UnauthorizedError)) console.error('check all failed', err);
+			// The run may already be over (logged out, or finished by the stream).
+			if (checkAllRun !== run) return;
+			clearCheckAll();
+			monitors = monitors.map((m) => ({ ...m, checking: false }));
+			if (err instanceof UnauthorizedError) return;
+			console.error('check all failed', err);
+			showToast({
+				tone: 'bad',
+				title: 'No se pudo iniciar la verificación',
+				detail: 'Revisá la conexión e intentá de nuevo.'
+			});
 		}
 	}
 
@@ -625,6 +720,8 @@
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
 			if (nowTickHandle) clearInterval(nowTickHandle);
 			if (hiddenTeardownHandle) clearTimeout(hiddenTeardownHandle);
+			clearCheckAll();
+			clearToast();
 			stopPolling();
 			stopEvents();
 		};
@@ -660,9 +757,20 @@
 					{/each}
 				</div>
 				<ThemeToggle {theme} onToggle={toggleTheme} />
-				<button type="button" onclick={handleCheckAll}>
+				<button
+					type="button"
+					class="check-all"
+					class:busy={checkAllProgressNow !== null}
+					disabled={checkAllProgressNow !== null}
+					aria-busy={checkAllProgressNow !== null}
+					onclick={handleCheckAll}
+				>
 					<Icon name="refresh-line" />
-					Verificar todas
+					{#if checkAllProgressNow}
+						Verificando {checkAllProgressNow.done}/{checkAllProgressNow.total}
+					{:else}
+						Verificar todas
+					{/if}
 				</button>
 				<button type="button" class="primary" onclick={toggleCreateForm}>
 					<Icon name="add-line" />
@@ -837,6 +945,11 @@
 	</div>
 {/if}
 
+<!-- At the root, outside .page, so no ancestor can become the containing block
+     of its position: fixed. Rendered while logged out too: handleUnauthorized
+     clears it. -->
+<Toast {toast} onClose={clearToast} />
+
 <style>
 	/* At least the viewport's height, so a short page (the loading skeleton,
 	   an empty state) still fills the window and the footer sits at the
@@ -946,6 +1059,28 @@
 
 	.actions > .primary:hover {
 		background: var(--primary-700);
+	}
+
+	.actions > .check-all:disabled {
+		cursor: progress;
+		background: var(--m-soft);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.check-all.busy :global(svg) {
+		animation: check-all-spin 0.9s linear infinite;
+	}
+
+	@keyframes check-all-spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.check-all.busy :global(svg) {
+			animation: none;
+		}
 	}
 
 	.view-switch {
