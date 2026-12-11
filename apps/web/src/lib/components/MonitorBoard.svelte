@@ -15,6 +15,7 @@
 		type MatrixRow,
 		type Segment
 	} from '$lib/grouping';
+	import { fitColumns, placeInColumns } from '$lib/masonry';
 	import type { Period } from '$lib/period';
 	import AssignCompanyButton from './AssignCompanyButton.svelte';
 	import Icon from './Icon.svelte';
@@ -60,6 +61,21 @@
 		board && companies.enabled
 			? groupByCompany(board.cards, companies, (card) => segmentCount(card.segments))
 			: null
+	);
+	// Each company is one column wide, its cards stacked, and goes to the
+	// shortest column: companies sit side by side and a short one leaves no
+	// hole under it. 300px is the plain board's minimum card width.
+	const CARD_MIN_WIDTH = 300;
+	const COLUMN_GAP = 16;
+	let viewWidth = $state(0);
+	const columns = $derived(fitColumns(viewWidth, CARD_MIN_WIDTH, COLUMN_GAP));
+	// Rough rendered heights in px (title, card header, 80px segments); only
+	// their proportions matter for picking the shortest column.
+	function companyHeight(cards: BoardCard[]): number {
+		return 35 + cards.reduce((sum, card) => sum + 66 + 82 * card.segments.length, 0);
+	}
+	const companyColumns = $derived(
+		boardLayout ? placeInColumns(boardLayout.sections, columns, (section) => companyHeight(section.items)) : []
 	);
 	const matrixLayout = $derived(
 		matrix && companies.enabled
@@ -201,7 +217,7 @@
 	</section>
 {/snippet}
 
-<section class="board">
+<section class="board" bind:clientWidth={viewWidth}>
 	<div class="board-header">
 		<div class="legend">
 			<span class="legend-item"><span class="legend-dot" style="background: #289B4F"></span>Operativa</span>
@@ -213,21 +229,27 @@
 
 	{#if board && boardEnv}
 		{#if boardLayout}
-			{#each boardLayout.sections as section (section.company ?? '')}
-				<section class="company-section">
-					<div class="section-header">
-						<h2 class="company-title" class:unassigned={section.company === null}>
-							{section.company ?? 'Sin empresa'}
-						</h2>
-						<span class="meta">{section.meta}</span>
-					</div>
-					<div class="cards">
-						{#each section.items as item (item.service)}
-							{@render card(item, boardEnv)}
+			<div class="company-columns" style="--columns: {columns}">
+				{#each companyColumns as column, i (i)}
+					<div class="company-column">
+						{#each column as section (section.company ?? '')}
+							<section class="company-section">
+								<div class="section-header">
+									<h2 class="company-title" class:unassigned={section.company === null}>
+										{section.company ?? 'Sin empresa'}
+									</h2>
+									<span class="meta">{section.meta}</span>
+								</div>
+								<div class="company-cards">
+									{#each section.items as item (item.service)}
+										{@render card(item, boardEnv)}
+									{/each}
+								</div>
+							</section>
 						{/each}
 					</div>
-				</section>
-			{/each}
+				{/each}
+			</div>
 		{:else if board.cards.length > 0}
 			<div class="cards">
 				{#each board.cards as item (item.service)}
@@ -555,7 +577,27 @@
 		color: var(--fg-2);
 	}
 
+	.company-columns {
+		display: grid;
+		grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+		gap: 16px;
+		align-items: start;
+	}
+
+	.company-column {
+		display: flex;
+		flex-direction: column;
+		gap: 24px;
+		min-width: 0;
+	}
+
 	.company-section {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.company-cards {
 		display: flex;
 		flex-direction: column;
 		gap: 8px;

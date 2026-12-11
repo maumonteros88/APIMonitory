@@ -1,7 +1,8 @@
 <script lang="ts">
 	import type { Monitor } from '$lib/api';
-	import { groupByCompany, type CompanyIndex } from '$lib/companies';
+	import { groupByCompany, type CompanyIndex, type CompanySection } from '$lib/companies';
 	import { groupByService, groupMeta, type ServiceGroup } from '$lib/grouping';
+	import { fitColumns, placeInColumns, placeInRuns } from '$lib/masonry';
 	import type { Period } from '$lib/period';
 	import AssignCompanyButton from './AssignCompanyButton.svelte';
 	import Icon from './Icon.svelte';
@@ -46,62 +47,122 @@
 	const layout = $derived(
 		companies.enabled ? groupByCompany(groups, companies, (group) => group.monitors.length) : null
 	);
+
+	// In the wide layout each service card goes to the shortest of the columns
+	// that fit, so a short one leaves no hole under it the way grid rows did.
+	// With companies, a company with one service is one such card; one with
+	// more takes the full width and splits its services into columns. 600px is
+	// the canvas's minimum card width.
+	const CARD_MIN_WIDTH = 600;
+	const COLUMN_GAP = 16;
+	let viewWidth = $state(0);
+	const columns = $derived(twoColumns ? fitColumns(viewWidth, CARD_MIN_WIDTH, COLUMN_GAP) : 1);
+	// Rough rendered heights in px (header plus one stacked row per monitor);
+	// only their proportions matter for picking the shortest column.
+	function groupHeight(group: ServiceGroup): number {
+		return 74 + 87 * group.monitors.length;
+	}
+	function companyHeight(list: ServiceGroup[]): number {
+		return 71 + list.reduce((sum, group) => sum + groupHeight(group), 0);
+	}
+	const companyRuns = $derived(
+		layout
+			? placeInRuns(
+					layout.sections,
+					columns,
+					(section) => companyHeight(section.items),
+					(section) => section.items.length > 1
+				)
+			: []
+	);
 </script>
 
 {#snippet serviceGroups(list: ServiceGroup[])}
-	<div class="group-grid" class:two-columns={twoColumns}>
-		{#each list as group (group.service ?? '')}
-			<section class="group" class:card={twoColumns}>
-				<div class="group-header">
-					<svelte:element
-						this={layout ? 'h3' : 'h2'}
-						class="group-title"
-						class:unassigned={group.service === null}
-					>
-						{group.service ?? 'Sin servicio'}
-					</svelte:element>
-					<span class="group-meta">{groupMeta(group)}</span>
-					{#if group.service !== null}
-						{@const service = group.service}
-						<AssignCompanyButton {service} onAssign={onAssignCompany} />
-						<button
-							type="button"
-							class="add-button"
-							aria-label="Agregar monitor a {service}"
-							title="Agregar monitor a {service}"
-							onclick={() => onAddToService(service)}
-						>
-							<Icon name="add-line" size={18} />
-						</button>
-					{/if}
-				</div>
-				<div class="rows">
-					{#each group.monitors as monitor (monitor.id)}
-						<MonitorRow {monitor} {showEnv} stacked={twoColumns} {onCheck} {onEdit} {onDelete} />
-					{/each}
-				</div>
-			</section>
+	<div class="columns" style="--columns: {columns}">
+		{#each placeInColumns(list, columns, groupHeight) as column, i (i)}
+			<div class="group-stack" class:two-columns={twoColumns}>
+				{#each column as group (group.service ?? '')}
+					{@render groupCard(group)}
+				{/each}
+			</div>
 		{/each}
 	</div>
 {/snippet}
 
-<section class="groups">
+{#snippet groupCard(group: ServiceGroup)}
+	<section class="group" class:card={twoColumns}>
+		<div class="group-header">
+			<svelte:element
+				this={layout ? 'h3' : 'h2'}
+				class="group-title"
+				class:unassigned={group.service === null}
+			>
+				{group.service ?? 'Sin servicio'}
+			</svelte:element>
+			<span class="group-meta">{groupMeta(group)}</span>
+			{#if group.service !== null}
+				{@const service = group.service}
+				<AssignCompanyButton {service} onAssign={onAssignCompany} />
+				<button
+					type="button"
+					class="add-button"
+					aria-label="Agregar monitor a {service}"
+					title="Agregar monitor a {service}"
+					onclick={() => onAddToService(service)}
+				>
+					<Icon name="add-line" size={18} />
+				</button>
+			{/if}
+		</div>
+		<div class="rows">
+			{#each group.monitors as monitor (monitor.id)}
+				<MonitorRow {monitor} {showEnv} stacked={twoColumns} {onCheck} {onEdit} {onDelete} />
+			{/each}
+		</div>
+	</section>
+{/snippet}
+
+{#snippet company(section: CompanySection<ServiceGroup>, wide: boolean)}
+	<section class="company-section">
+		<div class="company-header">
+			<h2 class="company-title" class:unassigned={section.company === null}>
+				{section.company ?? 'Sin empresa'}
+			</h2>
+			<span class="group-meta">{section.meta}</span>
+		</div>
+		{#if wide}
+			{@render serviceGroups(section.items)}
+		{:else}
+			<div class="group-stack" class:two-columns={twoColumns}>
+				{#each section.items as group (group.service ?? '')}
+					{@render groupCard(group)}
+				{/each}
+			</div>
+		{/if}
+	</section>
+{/snippet}
+
+<section class="groups" bind:clientWidth={viewWidth}>
 	<div class="list-toolbar" class:with-title={scopeTitle !== null}>
 		{#if scopeTitle !== null}<span class="scope-title">{scopeTitle}</span>{/if}
 		<PeriodSelect value={days} onChange={onDaysChange} />
 	</div>
 	{#if layout}
 		<div class="company-list">
-			{#each layout.sections as section (section.company ?? '')}
-				<section class="company-section">
-					<div class="company-header">
-						<h2 class="company-title" class:unassigned={section.company === null}>
-							{section.company ?? 'Sin empresa'}
-						</h2>
-						<span class="group-meta">{section.meta}</span>
+			{#each companyRuns as run, r (r)}
+				{#if run.wide}
+					{@render company(run.item, true)}
+				{:else}
+					<div class="columns" style="--columns: {columns}">
+						{#each run.columns as column, i (i)}
+							<div class="company-stack">
+								{#each column as section (section.company ?? '')}
+									{@render company(section, false)}
+								{/each}
+							</div>
+						{/each}
 					</div>
-					{@render serviceGroups(section.items)}
-				</section>
+				{/if}
 			{/each}
 			{#if layout.noService.length > 0}
 				{@render serviceGroups(layout.noService)}
@@ -136,18 +197,30 @@
 		font-weight: 700;
 	}
 
-	.group-grid {
+	/* As many columns as fit (one in the narrow layout); each holds a stack. */
+	.columns {
+		display: grid;
+		grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+		gap: 16px;
+		align-items: start;
+	}
+
+	.group-stack {
 		display: flex;
 		flex-direction: column;
 		gap: 24px;
+		min-width: 0;
 	}
 
-	/* Two 600px cards side by side, the canvas's minimum card width. */
-	.group-grid.two-columns {
-		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(600px, 1fr));
+	.group-stack.two-columns {
 		gap: 16px;
-		align-items: start;
+	}
+
+	.company-stack {
+		display: flex;
+		flex-direction: column;
+		gap: 32px;
+		min-width: 0;
 	}
 
 	.group {
