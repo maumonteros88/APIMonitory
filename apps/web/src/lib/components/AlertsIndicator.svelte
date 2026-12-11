@@ -3,7 +3,8 @@
 	import Icon from './Icon.svelte';
 
 	// Whether a prod monitor's Slack alerts are on (yellow disc, bell) or off
-	// (red disc, crossed-out bell). Alerts only fire in prod, so other
+	// (grey disc, crossed-out bell: red would read as an outage on a healthy
+	// monitor). Alerts only fire in prod, so other
 	// environments show nothing. The color lives in a filled disc, not in a
 	// thin colored stroke: a stroke can't be read on white (light theme) or on
 	// a yellow or red board tile. The white ring keeps the disc visible on
@@ -49,7 +50,7 @@
 	}
 
 	.off {
-		background: var(--danger-500);
+		background: var(--neutral-600);
 		color: #fff;
 	}
 
