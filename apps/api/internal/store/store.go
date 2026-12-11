@@ -84,18 +84,21 @@ type MonitorLabels struct {
 // explicit (not a MonitorLabels field, which only organizes the dashboard):
 // Go's zero value is false, which would silently mute a new monitor.
 // expectedStatus is the one HTTP status that counts as up; nil (stored as
-// NULL) means any 2xx.
-func (s *Store) CreateMonitor(ctx context.Context, name, description, url string, labels MonitorLabels, alertsEnabled bool, expectedStatus *int) (db.Monitor, error) {
+// NULL) means any 2xx. alertsQuiet is the daily window with no Slack alerts;
+// nil (stored as NULLs) means alerts at any hour.
+func (s *Store) CreateMonitor(ctx context.Context, name, description, url string, labels MonitorLabels, alertsEnabled bool, expectedStatus *int, alertsQuiet *monitor.QuietWindow) (db.Monitor, error) {
 	return s.queries.CreateMonitor(ctx, db.CreateMonitorParams{
-		Name:           name,
-		Description:    description,
-		Url:            url,
-		Service:        optionalText(labels.Service),
-		Company:        optionalText(labels.Company),
-		Kind:           labels.Kind,
-		Environment:    optionalText(labels.Environment),
-		AlertsEnabled:  alertsEnabled,
-		ExpectedStatus: nullableInt4(expectedStatus),
+		Name:            name,
+		Description:     description,
+		Url:             url,
+		Service:         optionalText(labels.Service),
+		Company:         optionalText(labels.Company),
+		Kind:            labels.Kind,
+		Environment:     optionalText(labels.Environment),
+		AlertsEnabled:   alertsEnabled,
+		ExpectedStatus:  nullableInt4(expectedStatus),
+		AlertsQuietFrom: quietFrom(alertsQuiet),
+		AlertsQuietTo:   quietTo(alertsQuiet),
 	})
 }
 
@@ -114,26 +117,47 @@ func (s *Store) GetMonitor(ctx context.Context, id uuid.UUID) (db.Monitor, error
 }
 
 // UpdateMonitorDetails replaces a monitor's name, description, labels, alerts
-// flag and expected status (nil clears it back to "any 2xx").
+// flag, expected status (nil clears it back to "any 2xx") and quiet window
+// (nil clears it).
 // Its URL is intentionally not editable here: changing the probe target is a
 // bigger behavioral change than a rename and isn't part of this operation.
 // Returns ErrNotFound if no monitor with that id exists.
-func (s *Store) UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels MonitorLabels, alertsEnabled bool, expectedStatus *int) (db.Monitor, error) {
+func (s *Store) UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels MonitorLabels, alertsEnabled bool, expectedStatus *int, alertsQuiet *monitor.QuietWindow) (db.Monitor, error) {
 	m, err := s.queries.UpdateMonitorDetails(ctx, db.UpdateMonitorDetailsParams{
-		ID:             id,
-		Name:           name,
-		Description:    description,
-		Service:        optionalText(labels.Service),
-		Company:        optionalText(labels.Company),
-		Kind:           labels.Kind,
-		Environment:    optionalText(labels.Environment),
-		AlertsEnabled:  alertsEnabled,
-		ExpectedStatus: nullableInt4(expectedStatus),
+		ID:              id,
+		Name:            name,
+		Description:     description,
+		Service:         optionalText(labels.Service),
+		Company:         optionalText(labels.Company),
+		Kind:            labels.Kind,
+		Environment:     optionalText(labels.Environment),
+		AlertsEnabled:   alertsEnabled,
+		ExpectedStatus:  nullableInt4(expectedStatus),
+		AlertsQuietFrom: quietFrom(alertsQuiet),
+		AlertsQuietTo:   quietTo(alertsQuiet),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.Monitor{}, ErrNotFound
 	}
 	return m, err
+}
+
+// MarkDownAlertSent records that a down alert was attempted for the
+// monitor's current outage, at time at. A deleted monitor is not an error:
+// there is nothing left to mark.
+func (s *Store) MarkDownAlertSent(ctx context.Context, id uuid.UUID, at time.Time) error {
+	_, err := s.queries.MarkDownAlertSent(ctx, db.MarkDownAlertSentParams{
+		ID:              id,
+		DownAlertSentAt: pgtype.Timestamptz{Time: at, Valid: true},
+	})
+	return err
+}
+
+// ClearDownAlertSent removes the monitor's down-alert mark, once its outage
+// is over.
+func (s *Store) ClearDownAlertSent(ctx context.Context, id uuid.UUID) error {
+	_, err := s.queries.ClearDownAlertSent(ctx, id)
+	return err
 }
 
 // AssignServiceCompany sets the company label on every monitor whose service
@@ -310,6 +334,22 @@ func nullableInt4(v *int) pgtype.Int4 {
 		return pgtype.Int4{}
 	}
 	return pgtype.Int4{Int32: int32(*v), Valid: true}
+}
+
+// quietFrom and quietTo split a quiet window into its two nullable columns:
+// both NULL when there is no window.
+func quietFrom(w *monitor.QuietWindow) pgtype.Int2 {
+	if w == nil {
+		return pgtype.Int2{}
+	}
+	return pgtype.Int2{Int16: int16(w.From), Valid: true}
+}
+
+func quietTo(w *monitor.QuietWindow) pgtype.Int2 {
+	if w == nil {
+		return pgtype.Int2{}
+	}
+	return pgtype.Int2{Int16: int16(w.To), Valid: true}
 }
 
 // validInt4 always stores v: used for fields that are always measured

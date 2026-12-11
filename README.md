@@ -44,7 +44,7 @@ same way the Docker image does.
 | `DEGRADED_LATENCY` | no | `2s` | Latency above which a healthy response is marked degraded |
 | `MAX_CONCURRENCY` | no | `20` | Max number of probes run concurrently |
 | `APP_TIMEZONE` | no | `America/Argentina/Buenos_Aires` | Timezone used for daily stats bucketing |
-| `SLACK_WEBHOOK_URL` | no | — | Slack Incoming Webhook URL (a secret). Empty means Slack alerts are off. When set, a message is posted only when a monitor whose environment is `prod` goes down and when it recovers |
+| `SLACK_WEBHOOK_URL` | no | — | Slack Incoming Webhook URL (a secret). Empty means Slack alerts are off. When set, a message is posted only when a monitor whose environment is `prod` goes down and when it recovers. A monitor can have a daily quiet window (in `APP_TIMEZONE`) with no alerts: an outage still on when it ends is announced then, and a recovery is announced only if its outage was |
 
 ## Tests
 

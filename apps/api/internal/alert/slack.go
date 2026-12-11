@@ -1,6 +1,6 @@
 // Package alert sends out-of-band notifications about monitor status
 // changes. Today that is a Slack Incoming Webhook message when a production
-// monitor goes down or recovers.
+// monitor goes down or recovers, minus the monitor's daily quiet window.
 package alert
 
 import (
@@ -46,32 +46,47 @@ const timeLayout = "02/01 15:04"
 type Store interface {
 	GetMonitor(ctx context.Context, id uuid.UUID) (db.Monitor, error)
 	ListScheduledChecksBetween(ctx context.Context, id uuid.UUID, from, to time.Time) ([]db.ListScheduledChecksBetweenRow, error)
+	// MarkDownAlertSent records that a down alert was attempted for the
+	// monitor's current outage; ClearDownAlertSent removes the mark.
+	MarkDownAlertSent(ctx context.Context, id uuid.UUID, at time.Time) error
+	ClearDownAlertSent(ctx context.Context, id uuid.UUID) error
 }
 
 // Slack implements scheduler.Notifier by posting to a Slack Incoming
 // Webhook when a prod monitor goes down or recovers. Delivery is
 // synchronous and best effort: no retries, no queue. Failures are logged and
 // never reach the scheduler.
+//
+// A monitor may have a daily quiet window with no alerts. Which alerts that
+// suppresses is tracked with a per-monitor mark, down_alert_sent_at: a down
+// alert is sent only outside the window and sets the mark, and a recovery
+// alert is sent if and only if the mark is set (then clears it). So an
+// outage still down when the window ends is announced then, and one that
+// started and ended inside the window sends nothing.
 type Slack struct {
 	store      Store
 	webhookURL string         // a secret: never log it
-	loc        *time.Location // timezone for the times shown in messages
+	loc        *time.Location // timezone for the times shown in messages and for quiet windows
 	client     *http.Client
+	now        func() time.Time // the clock; replaced in tests
 }
 
 // NewSlack builds a Slack notifier. webhookURL is a secret and is never
 // logged. Times in messages are shown in loc.
 func NewSlack(s Store, webhookURL string, loc *time.Location) *Slack {
-	return &Slack{store: s, webhookURL: webhookURL, loc: loc, client: &http.Client{}}
+	return &Slack{store: s, webhookURL: webhookURL, loc: loc, client: &http.Client{}, now: time.Now}
 }
 
-// MonitorChecked implements scheduler.Notifier. The transition is checked
-// before any database read, so the common case (no status change) costs
-// nothing.
+// MonitorChecked implements scheduler.Notifier. The cheap path comes first:
+// when neither status is down there is nothing to announce and the mark
+// cannot be set (it only lives while a monitor is down), so no database read
+// happens.
+//
+// The scheduler calls this while it holds the monitor's in-flight guard, for
+// scheduled and manual checks alike, so two calls for one monitor never
+// overlap and the mark can be read and written without a conditional update.
 func (s *Slack) MonitorChecked(ctx context.Context, id uuid.UUID, prev, next monitor.Status) {
-	wentDown := next == monitor.StatusDown && prev != monitor.StatusDown
-	recovered := prev == monitor.StatusDown && next != monitor.StatusDown
-	if !wentDown && !recovered {
+	if prev != monitor.StatusDown && next != monitor.StatusDown {
 		return
 	}
 
@@ -82,21 +97,76 @@ func (s *Slack) MonitorChecked(ctx context.Context, id uuid.UUID, prev, next mon
 		}
 		return
 	}
-	if !m.Environment.Valid || m.Environment.String != prodEnvironment {
-		return
+	announced := m.DownAlertSentAt.Valid
+
+	// A monitor that was not down before this check starts a new outage, so a
+	// mark still set is left over from the previous one (its clearing was
+	// lost). Drop it, or it would mute this outage's alert.
+	if next == monitor.StatusDown && prev != monitor.StatusDown && announced {
+		s.clearMark(ctx, id)
+		announced = false
 	}
+
 	// The monitor is re-read above, so turning alerts off takes effect on
-	// the next transition, down or recovery alike.
-	if !m.AlertsEnabled {
+	// the next check, down or recovery alike.
+	alerting := m.Environment.Valid && m.Environment.String == prodEnvironment && m.AlertsEnabled
+
+	if next != monitor.StatusDown {
+		// Recovered (prev was down). The mark is cleared whatever the
+		// monitor's settings are now, and the recovery alert goes out only
+		// when this outage was announced.
+		if announced {
+			s.clearMark(ctx, id)
+		}
+		if announced && alerting {
+			start, known := s.downStart(ctx, m)
+			s.post(ctx, id, s.recoveredMessage(m, next, start, known))
+		}
 		return
 	}
 
-	if wentDown {
-		s.post(ctx, id, s.downMessage(m))
+	if !alerting || announced {
 		return
 	}
-	start, known := s.downStart(ctx, m)
-	s.post(ctx, id, s.recoveredMessage(m, next, start, known))
+	if m.AlertsQuietFrom.Valid && m.AlertsQuietTo.Valid {
+		w := monitor.QuietWindow{From: int(m.AlertsQuietFrom.Int16), To: int(m.AlertsQuietTo.Int16)}
+		if w.Contains(s.now(), s.loc) {
+			return
+		}
+	}
+
+	// Mark before posting and skip the post when the mark can't be written:
+	// the next check then tries again instead of announcing twice. The post
+	// itself stays best effort, so a failed one still leaves the mark set.
+	err = detached(ctx, func(ctx context.Context) error { return s.store.MarkDownAlertSent(ctx, id, s.now()) })
+	if err != nil {
+		slog.Warn("alert: failed to mark the down alert as sent", "monitor_id", id, "error", err)
+		return
+	}
+	since, known := m.LastCheckedAt.Time, m.LastCheckedAt.Valid
+	if prev == monitor.StatusDown {
+		// A delayed alert (the outage began inside the quiet window): this
+		// check is not when it started.
+		since, known = s.downStart(ctx, m)
+	}
+	s.post(ctx, id, s.downMessage(m, since, known))
+}
+
+// clearMark removes the monitor's down-alert mark, best effort.
+func (s *Slack) clearMark(ctx context.Context, id uuid.UUID) {
+	err := detached(ctx, func(ctx context.Context) error { return s.store.ClearDownAlertSent(ctx, id) })
+	if err != nil {
+		slog.Warn("alert: failed to clear the down alert mark", "monitor_id", id, "error", err)
+	}
+}
+
+// detached runs a mark write detached from the caller's cancellation (a
+// manual check whose client went away must still record what it announced)
+// but bounded by the same timeout as the post.
+func detached(ctx context.Context, fn func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
+	defer cancel()
+	return fn(ctx)
 }
 
 // downStart finds when the monitor's current down run began, as seen by its
@@ -216,14 +286,16 @@ func labelsLine(m db.Monitor) string {
 // It is a literal control sequence, so it must not go through esc.
 const channelMention = "<!channel>"
 
-func (s *Slack) downMessage(m db.Monitor) string {
+// downMessage builds the down text. since is when the outage began, valid
+// only when haveSince is true.
+func (s *Slack) downMessage(m db.Monitor, since time.Time, haveSince bool) string {
 	lines := []string{channelMention + " :red_circle: *Caído en prod:* " + esc(m.Name)}
 	if l := labelsLine(m); l != "" {
 		lines = append(lines, l)
 	}
 	lines = append(lines, "URL: "+esc(m.Url))
-	if m.LastCheckedAt.Valid {
-		lines = append(lines, "Desde: "+s.formatTime(m.LastCheckedAt.Time))
+	if haveSince {
+		lines = append(lines, "Desde: "+s.formatTime(since))
 	}
 	if m.LastErrorKind.Valid && m.LastErrorKind.String != "" {
 		reason := "Motivo: " + esc(m.LastErrorKind.String)

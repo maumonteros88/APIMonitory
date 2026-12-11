@@ -33,6 +33,9 @@ func at(hour, min int) time.Time {
 type fakeStore struct {
 	mu       sync.Mutex
 	calls    int // GetMonitor and ListScheduledChecksBetween calls combined
+	marks    int // MarkDownAlertSent calls
+	clears   int // ClearDownAlertSent calls
+	markErr  error
 	m        db.Monitor
 	err      error
 	rows     []db.ListScheduledChecksBetweenRow
@@ -54,6 +57,33 @@ func (f *fakeStore) GetMonitor(context.Context, uuid.UUID) (db.Monitor, error) {
 	defer f.mu.Unlock()
 	f.calls++
 	return f.m, f.err
+}
+
+// MarkDownAlertSent and ClearDownAlertSent mutate the stored monitor, so the
+// next GetMonitor sees the mark the way it would with Postgres.
+func (f *fakeStore) MarkDownAlertSent(_ context.Context, _ uuid.UUID, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.marks++
+	if f.markErr != nil {
+		return f.markErr
+	}
+	f.m.DownAlertSentAt = pgtype.Timestamptz{Time: at, Valid: true}
+	return nil
+}
+
+func (f *fakeStore) ClearDownAlertSent(context.Context, uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clears++
+	f.m.DownAlertSentAt = pgtype.Timestamptz{}
+	return nil
+}
+
+func (f *fakeStore) marked() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.m.DownAlertSentAt.Valid
 }
 
 func (f *fakeStore) callCount() int {
@@ -86,6 +116,27 @@ func prodMonitor() db.Monitor {
 		LastLatencyMs:  pgtype.Int4{Int32: 2500, Valid: true},
 		LastCheckedAt:  pgtype.Timestamptz{Time: at(16, 5), Valid: true},
 	}
+}
+
+// markedMonitor is a prod monitor whose current outage was announced.
+func markedMonitor() db.Monitor {
+	m := prodMonitor()
+	m.DownAlertSentAt = pgtype.Timestamptz{Time: at(15, 42), Valid: true}
+	return m
+}
+
+// quietNight is the 22:00 to 06:00 window used by the state-table tests.
+func quietNight(m db.Monitor) db.Monitor {
+	m.AlertsQuietFrom = pgtype.Int2{Int16: 22 * 60, Valid: true}
+	m.AlertsQuietTo = pgtype.Int2{Int16: 6 * 60, Valid: true}
+	return m
+}
+
+// newSlackAt builds a notifier whose clock reads the given instant.
+func newSlackAt(st Store, url string, now time.Time) *Slack {
+	s := NewSlack(st, url, testLoc)
+	s.now = func() time.Time { return now }
+	return s
 }
 
 // webhook is a fake Slack that records the bodies it receives.
@@ -151,25 +202,35 @@ func TestSlack_TransitionTable(t *testing.T) {
 	)
 	tests := []struct {
 		prev, next monitor.Status
+		marked     bool // the outage was already announced
 		want       bool
 	}{
-		{pending, down, true},
-		{up, down, true},
-		{degraded, down, true},
-		{down, up, true},
-		{down, degraded, true},
-		{down, down, false},
-		{up, up, false},
-		{pending, up, false},
-		{up, degraded, false},
-		{degraded, up, false},
-		{pending, pending, false},
-		{pending, degraded, false},
+		{pending, down, false, true},
+		{up, down, false, true},
+		{degraded, down, false, true},
+		{down, up, true, true},
+		{down, degraded, true, true},
+		{down, down, true, false},
+		{down, up, false, false}, // never announced: no recovery either
+		{up, up, false, false},
+		{pending, up, false, false},
+		{up, degraded, false, false},
+		{degraded, up, false, false},
+		{pending, pending, false, false},
+		{pending, degraded, false, false},
 	}
 	for _, tt := range tests {
-		t.Run(string(tt.prev)+"_to_"+string(tt.next), func(t *testing.T) {
+		name := string(tt.prev) + "_to_" + string(tt.next)
+		if tt.marked {
+			name += "_marked"
+		}
+		t.Run(name, func(t *testing.T) {
 			wh := newWebhook(t, http.StatusOK, "ok")
-			st := &fakeStore{m: prodMonitor()}
+			m := prodMonitor()
+			if tt.marked {
+				m = markedMonitor()
+			}
+			st := &fakeStore{m: m}
 			s := NewSlack(st, wh.URL, testLoc)
 
 			s.MonitorChecked(context.Background(), st.m.ID, tt.prev, tt.next)
@@ -178,8 +239,9 @@ func TestSlack_TransitionTable(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("sent = %v, want %v (%d messages)", got, tt.want, len(wh.received()))
 			}
-			if !tt.want && st.callCount() != 0 {
-				t.Errorf("GetMonitor called %d times for an uninteresting transition", st.callCount())
+			// The cheap path: with no down status on either side nothing is read.
+			if tt.prev != down && tt.next != down && st.callCount() != 0 {
+				t.Errorf("GetMonitor called %d times with no down status involved", st.callCount())
 			}
 			if tt.want && wh.ctypes[0] != "application/json" {
 				t.Errorf("Content-Type = %q, want application/json", wh.ctypes[0])
@@ -220,7 +282,7 @@ func TestSlack_AlertsDisabledSendsNothing(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			wh := newWebhook(t, http.StatusOK, "ok")
-			m := prodMonitor()
+			m := markedMonitor()
 			m.AlertsEnabled = false
 			st := &fakeStore{m: m}
 
@@ -349,7 +411,7 @@ func TestSlack_DownReasonWithExpectedStatus(t *testing.T) {
 func TestSlack_RecoveredPayload(t *testing.T) {
 	t.Run("to up", func(t *testing.T) {
 		wh := newWebhook(t, http.StatusOK, "ok")
-		st := &fakeStore{m: prodMonitor()}
+		st := &fakeStore{m: markedMonitor()}
 
 		NewSlack(st, wh.URL, testLoc).MonitorChecked(context.Background(), st.m.ID, monitor.StatusDown, monitor.StatusUp)
 
@@ -363,7 +425,7 @@ func TestSlack_RecoveredPayload(t *testing.T) {
 	})
 	t.Run("to degraded", func(t *testing.T) {
 		wh := newWebhook(t, http.StatusOK, "ok")
-		st := &fakeStore{m: prodMonitor()}
+		st := &fakeStore{m: markedMonitor()}
 
 		NewSlack(st, wh.URL, testLoc).MonitorChecked(context.Background(), st.m.ID, monitor.StatusDown, monitor.StatusDegraded)
 
@@ -485,7 +547,7 @@ func TestFormatDuration(t *testing.T) {
 
 func TestSlack_RecoveredWithKnownStart(t *testing.T) {
 	wh := newWebhook(t, http.StatusOK, "ok")
-	st := &fakeStore{m: prodMonitor(), rows: []db.ListScheduledChecksBetweenRow{
+	st := &fakeStore{m: markedMonitor(), rows: []db.ListScheduledChecksBetweenRow{
 		check(at(15, 40), "up"), check(at(15, 42), "down"), check(at(15, 43), "down"), check(at(16, 4), "down"),
 	}}
 
@@ -503,7 +565,7 @@ func TestSlack_RecoveredWithKnownStart(t *testing.T) {
 
 func TestSlack_RecoveredToDegradedKeepsLatencyAfterTimes(t *testing.T) {
 	wh := newWebhook(t, http.StatusOK, "ok")
-	st := &fakeStore{m: prodMonitor(), rows: []db.ListScheduledChecksBetweenRow{
+	st := &fakeStore{m: markedMonitor(), rows: []db.ListScheduledChecksBetweenRow{
 		check(at(15, 40), "up"), check(at(15, 42), "down"),
 	}}
 
@@ -517,7 +579,7 @@ func TestSlack_RecoveredToDegradedKeepsLatencyAfterTimes(t *testing.T) {
 
 func TestSlack_RecoveredWithUnknownStart(t *testing.T) {
 	wh := newWebhook(t, http.StatusOK, "ok")
-	st := &fakeStore{m: prodMonitor(), rows: []db.ListScheduledChecksBetweenRow{check(at(15, 42), "down")}}
+	st := &fakeStore{m: markedMonitor(), rows: []db.ListScheduledChecksBetweenRow{check(at(15, 42), "down")}}
 
 	NewSlack(st, wh.URL, testLoc).MonitorChecked(context.Background(), st.m.ID, monitor.StatusDown, monitor.StatusUp)
 
@@ -533,7 +595,7 @@ func TestSlack_RecoveredWithUnknownStart(t *testing.T) {
 func TestSlack_RecoveredStillSentWhenLookupFails(t *testing.T) {
 	wh := newWebhook(t, http.StatusOK, "ok")
 	logs := captureLogs(t)
-	st := &fakeStore{m: prodMonitor(), rowsErr: io.ErrUnexpectedEOF}
+	st := &fakeStore{m: markedMonitor(), rowsErr: io.ErrUnexpectedEOF}
 
 	NewSlack(st, wh.URL, testLoc).MonitorChecked(context.Background(), st.m.ID, monitor.StatusDown, monitor.StatusUp)
 
@@ -581,5 +643,258 @@ func TestSlack_TimesOmittedWithoutLastCheckedAt(t *testing.T) {
 				t.Errorf("message has %q without LastCheckedAt:\n%s", bad, got)
 			}
 		}
+	}
+}
+
+// The tests below are the quiet-hours state table, one per row. The clock is
+// injected: at(12, 0) is outside the 22:00-06:00 window and at(23, 0) and
+// at(3, 0) are inside it.
+
+const (
+	up   = monitor.StatusUp
+	down = monitor.StatusDown
+)
+
+// Row 1: down, prod, alerts on, outside the window, no mark -> send, set the mark.
+func TestSlackQuiet_DownOutsideWindowSendsAndMarks(t *testing.T) {
+	wh := newWebhook(t, http.StatusOK, "ok")
+	st := &fakeStore{m: quietNight(prodMonitor())}
+
+	newSlackAt(st, wh.URL, at(12, 0)).MonitorChecked(context.Background(), st.m.ID, up, down)
+
+	if n := len(wh.received()); n != 1 {
+		t.Fatalf("sent %d messages, want 1", n)
+	}
+	if !st.marked() || st.marks != 1 {
+		t.Errorf("mark set = %v after %d writes, want set once", st.marked(), st.marks)
+	}
+}
+
+// Row 2: down, inside the window, no mark -> nothing.
+func TestSlackQuiet_DownInsideWindowSendsNothing(t *testing.T) {
+	for name, now := range map[string]time.Time{"before midnight": at(23, 0), "after midnight": at(3, 0)} {
+		t.Run(name, func(t *testing.T) {
+			wh := newWebhook(t, http.StatusOK, "ok")
+			st := &fakeStore{m: quietNight(prodMonitor())}
+
+			newSlackAt(st, wh.URL, now).MonitorChecked(context.Background(), st.m.ID, up, down)
+
+			if n := len(wh.received()); n != 0 {
+				t.Errorf("sent %d messages inside the window, want 0", n)
+			}
+			if st.marked() || st.marks != 0 {
+				t.Errorf("mark set = %v after %d writes, want untouched", st.marked(), st.marks)
+			}
+		})
+	}
+}
+
+// Row 3: down, mark already set -> nothing (already announced), in or out of the window.
+func TestSlackQuiet_DownAlreadyAnnouncedSendsNothing(t *testing.T) {
+	for name, now := range map[string]time.Time{"outside window": at(12, 0), "inside window": at(23, 0)} {
+		t.Run(name, func(t *testing.T) {
+			wh := newWebhook(t, http.StatusOK, "ok")
+			st := &fakeStore{m: quietNight(markedMonitor())}
+
+			newSlackAt(st, wh.URL, now).MonitorChecked(context.Background(), st.m.ID, down, down)
+
+			if n := len(wh.received()); n != 0 {
+				t.Errorf("sent %d messages for an announced outage, want 0", n)
+			}
+			if !st.marked() || st.marks != 0 || st.clears != 0 {
+				t.Errorf("mark must stay as it was (set=%v, writes=%d, clears=%d)", st.marked(), st.marks, st.clears)
+			}
+		})
+	}
+}
+
+// Row 4: recovered, mark set, prod, alerts on -> recovery alert, clear the
+// mark, even when the recovery happens inside the window.
+func TestSlackQuiet_RecoveryAfterAnnouncedDownSendsAndClears(t *testing.T) {
+	for name, now := range map[string]time.Time{"outside window": at(12, 0), "inside window": at(23, 0)} {
+		t.Run(name, func(t *testing.T) {
+			wh := newWebhook(t, http.StatusOK, "ok")
+			st := &fakeStore{m: quietNight(markedMonitor()), rows: []db.ListScheduledChecksBetweenRow{
+				check(at(15, 40), "up"), check(at(15, 42), "down"),
+			}}
+
+			newSlackAt(st, wh.URL, now).MonitorChecked(context.Background(), st.m.ID, down, up)
+
+			bodies := wh.received()
+			if len(bodies) != 1 {
+				t.Fatalf("sent %d messages, want 1", len(bodies))
+			}
+			got := payloadText(t, bodies[0])
+			// Same message and start-time logic as without a window.
+			if !strings.Contains(got, "Recuperado en prod") || !strings.Contains(got, "Caído desde: 02/12 15:42") {
+				t.Errorf("unexpected recovery message:\n%s", got)
+			}
+			if st.marked() {
+				t.Error("mark still set after the recovery alert")
+			}
+		})
+	}
+}
+
+// Row 5: recovered, no mark -> nothing (the outage was never announced).
+func TestSlackQuiet_RecoveryWithoutMarkSendsNothing(t *testing.T) {
+	wh := newWebhook(t, http.StatusOK, "ok")
+	st := &fakeStore{m: quietNight(prodMonitor())}
+
+	newSlackAt(st, wh.URL, at(12, 0)).MonitorChecked(context.Background(), st.m.ID, down, up)
+
+	if n := len(wh.received()); n != 0 {
+		t.Errorf("sent %d messages for an outage that was never announced, want 0", n)
+	}
+	if st.clears != 0 {
+		t.Errorf("cleared the mark %d times, want 0", st.clears)
+	}
+}
+
+// Row 6: alerts off or not prod -> nothing is sent; a recovery with the mark
+// set still clears it, and a down never sets it.
+func TestSlackQuiet_AlertsOffOrNotProdSendsNothingButClears(t *testing.T) {
+	settings := map[string]func(*db.Monitor){
+		"alerts off":     func(m *db.Monitor) { m.AlertsEnabled = false },
+		"not prod":       func(m *db.Monitor) { m.Environment = text("qa") },
+		"no environment": func(m *db.Monitor) { m.Environment = pgtype.Text{} },
+	}
+	for name, apply := range settings {
+		t.Run(name+"/down", func(t *testing.T) {
+			wh := newWebhook(t, http.StatusOK, "ok")
+			m := quietNight(prodMonitor())
+			apply(&m)
+			st := &fakeStore{m: m}
+
+			newSlackAt(st, wh.URL, at(12, 0)).MonitorChecked(context.Background(), m.ID, up, down)
+
+			if n := len(wh.received()); n != 0 || st.marked() {
+				t.Errorf("sent %d messages, mark set = %v; want nothing", n, st.marked())
+			}
+		})
+		t.Run(name+"/recovery with mark", func(t *testing.T) {
+			wh := newWebhook(t, http.StatusOK, "ok")
+			m := quietNight(markedMonitor())
+			apply(&m)
+			st := &fakeStore{m: m}
+
+			newSlackAt(st, wh.URL, at(12, 0)).MonitorChecked(context.Background(), m.ID, down, up)
+
+			if n := len(wh.received()); n != 0 {
+				t.Errorf("sent %d messages, want 0", n)
+			}
+			if st.marked() {
+				t.Error("mark still set after the recovery")
+			}
+		})
+	}
+}
+
+// Extra: a mark left over from a previous outage (its clearing was lost)
+// must not mute the next one. The monitor was not down before this check, so
+// the mark is stale.
+func TestSlackQuiet_StaleMarkDoesNotMuteANewOutage(t *testing.T) {
+	t.Run("outside window: announced", func(t *testing.T) {
+		wh := newWebhook(t, http.StatusOK, "ok")
+		st := &fakeStore{m: quietNight(markedMonitor())}
+
+		newSlackAt(st, wh.URL, at(12, 0)).MonitorChecked(context.Background(), st.m.ID, up, down)
+
+		if n := len(wh.received()); n != 1 {
+			t.Errorf("sent %d messages, want 1", n)
+		}
+		if !st.marked() || !st.m.DownAlertSentAt.Time.Equal(at(12, 0)) {
+			t.Errorf("mark = %+v, want a fresh mark at the send time", st.m.DownAlertSentAt)
+		}
+	})
+	t.Run("inside window: cleared so the post-window check announces it", func(t *testing.T) {
+		wh := newWebhook(t, http.StatusOK, "ok")
+		st := &fakeStore{m: quietNight(markedMonitor())}
+
+		newSlackAt(st, wh.URL, at(23, 0)).MonitorChecked(context.Background(), st.m.ID, up, down)
+
+		if n := len(wh.received()); n != 0 || st.marked() {
+			t.Errorf("sent %d messages, mark set = %v; want nothing sent and no mark", n, st.marked())
+		}
+		newSlackAt(st, wh.URL, at(6, 0)).MonitorChecked(context.Background(), st.m.ID, down, down)
+		if n := len(wh.received()); n != 1 {
+			t.Errorf("sent %d messages after the window, want 1", n)
+		}
+	})
+}
+
+// Extra: the whole night. An outage inside the window sends nothing, the
+// first check after it announces the outage once, and the recovery follows.
+func TestSlackQuiet_OutageSpanningTheWindowEnd(t *testing.T) {
+	wh := newWebhook(t, http.StatusOK, "ok")
+	st := &fakeStore{m: quietNight(prodMonitor()), rows: []db.ListScheduledChecksBetweenRow{
+		check(at(21, 58), "up"), check(at(22, 0), "down"), check(at(5, 59), "down"),
+	}}
+	ctx := context.Background()
+	id := st.m.ID
+
+	newSlackAt(st, wh.URL, at(22, 0)).MonitorChecked(ctx, id, up, down)  // goes down inside
+	newSlackAt(st, wh.URL, at(3, 0)).MonitorChecked(ctx, id, down, down) // still down inside
+	if n := len(wh.received()); n != 0 {
+		t.Fatalf("sent %d messages inside the window, want 0", n)
+	}
+
+	newSlackAt(st, wh.URL, at(6, 0)).MonitorChecked(ctx, id, down, down) // first check outside
+	newSlackAt(st, wh.URL, at(6, 2)).MonitorChecked(ctx, id, down, down) // announced already
+	if n := len(wh.received()); n != 1 {
+		t.Fatalf("sent %d messages after the window, want exactly 1", n)
+	}
+	got := payloadText(t, wh.received()[0])
+	if !strings.Contains(got, "Caído en prod") || !strings.Contains(got, "Desde: 02/12 22:00") {
+		t.Errorf("delayed down alert should say when the outage began:\n%s", got)
+	}
+
+	newSlackAt(st, wh.URL, at(7, 0)).MonitorChecked(ctx, id, down, up)
+	if n := len(wh.received()); n != 2 || st.marked() {
+		t.Errorf("after recovery: %d messages, mark set = %v; want 2 and cleared", n, st.marked())
+	}
+}
+
+// Extra: a delayed down alert whose start can't be told omits the line
+// instead of showing this check's time as if it were the start.
+func TestSlackQuiet_DelayedDownAlertWithUnknownStartOmitsDesde(t *testing.T) {
+	wh := newWebhook(t, http.StatusOK, "ok")
+	st := &fakeStore{m: quietNight(prodMonitor()), rowsErr: io.ErrUnexpectedEOF}
+	captureLogs(t)
+
+	newSlackAt(st, wh.URL, at(12, 0)).MonitorChecked(context.Background(), st.m.ID, down, down)
+
+	got := payloadText(t, wh.received()[0])
+	if strings.Contains(got, "Desde:") {
+		t.Errorf("start unknown, Desde must be omitted:\n%s", got)
+	}
+}
+
+// Extra: "best effort, no retries". A failed post still leaves the mark set,
+// but a failed mark write skips the post so the next check tries again.
+func TestSlackQuiet_MarkIsSetEvenWhenThePostFails(t *testing.T) {
+	wh := newWebhook(t, http.StatusInternalServerError, "boom")
+	captureLogs(t)
+	st := &fakeStore{m: prodMonitor()}
+
+	newSlackAt(st, wh.URL, at(12, 0)).MonitorChecked(context.Background(), st.m.ID, up, down)
+
+	if !st.marked() {
+		t.Error("mark not set after a failed post")
+	}
+}
+
+func TestSlackQuiet_FailedMarkWriteSkipsThePost(t *testing.T) {
+	wh := newWebhook(t, http.StatusOK, "ok")
+	logs := captureLogs(t)
+	st := &fakeStore{m: prodMonitor(), markErr: io.ErrUnexpectedEOF}
+
+	newSlackAt(st, wh.URL, at(12, 0)).MonitorChecked(context.Background(), st.m.ID, up, down)
+
+	if n := len(wh.received()); n != 0 {
+		t.Errorf("sent %d messages without a recorded mark, want 0", n)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("expected a warning, got: %s", logs)
 	}
 }

@@ -190,3 +190,118 @@ func TestUptime(t *testing.T) {
 		}
 	})
 }
+
+func TestQuietWindow_Contains(t *testing.T) {
+	// A non-UTC location, so the test proves the conversion into it: the
+	// instants below are built in UTC and the window is read in UTC-3.
+	loc := time.FixedZone("UTC-3", -3*3600)
+	localAt := func(h, m int) time.Time {
+		return time.Date(2026, 12, 2, h, m, 0, 0, loc).UTC()
+	}
+	same := QuietWindow{From: 9*60 + 30, To: 17 * 60}
+	night := QuietWindow{From: 22 * 60, To: 6 * 60}
+	tests := []struct {
+		name string
+		w    QuietWindow
+		at   time.Time
+		want bool
+	}{
+		{"same-day: before from", same, localAt(9, 29), false},
+		{"same-day: from is inside", same, localAt(9, 30), true},
+		{"same-day: middle", same, localAt(12, 0), true},
+		{"same-day: last minute inside", same, localAt(16, 59), true},
+		{"same-day: to is outside", same, localAt(17, 0), false},
+		{"same-day: midnight", same, localAt(0, 0), false},
+		{"overnight: before from", night, localAt(21, 59), false},
+		{"overnight: from is inside", night, localAt(22, 0), true},
+		{"overnight: before midnight", night, localAt(23, 59), true},
+		{"overnight: midnight", night, localAt(0, 0), true},
+		{"overnight: last minute inside", night, localAt(5, 59), true},
+		{"overnight: to is outside", night, localAt(6, 0), false},
+		{"overnight: midday", night, localAt(12, 0), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.w.Contains(tt.at, loc); got != tt.want {
+				t.Errorf("Contains(%v) = %v, want %v", tt.at.In(loc).Format("15:04"), got, tt.want)
+			}
+		})
+	}
+}
+
+func TestQuietWindow_ContainsUsesTheGivenLocation(t *testing.T) {
+	w := QuietWindow{From: 22 * 60, To: 6 * 60}
+	instant := time.Date(2026, 12, 2, 23, 0, 0, 0, time.UTC) // 20:00 in UTC-3
+	if w.Contains(instant, time.UTC) != true {
+		t.Error("23:00 UTC should be inside 22:00-06:00 read in UTC")
+	}
+	if w.Contains(instant, time.FixedZone("UTC-3", -3*3600)) != false {
+		t.Error("20:00 local should be outside 22:00-06:00 read in UTC-3")
+	}
+}
+
+func TestNewQuietWindow(t *testing.T) {
+	tests := []struct {
+		name     string
+		from, to int
+		ok       bool
+	}{
+		{"same-day", 540, 1020, true},
+		{"overnight", 1320, 360, true},
+		{"edges 0 and 1439", 0, 1439, true},
+		{"equal is invalid", 600, 600, false},
+		{"negative from", -1, 600, false},
+		{"from past the day", 1440, 600, false},
+		{"to past the day", 600, 1440, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, err := NewQuietWindow(tt.from, tt.to)
+			if (err == nil) != tt.ok {
+				t.Fatalf("err = %v, want ok=%v", err, tt.ok)
+			}
+			if tt.ok && (w.From != tt.from || w.To != tt.to) {
+				t.Errorf("window = %+v", w)
+			}
+		})
+	}
+}
+
+func TestParseClock(t *testing.T) {
+	tests := []struct {
+		in   string
+		want int
+		ok   bool
+	}{
+		{"00:00", 0, true},
+		{"06:05", 365, true},
+		{"22:00", 1320, true},
+		{"23:59", 1439, true},
+		{"24:00", 0, false},
+		{"12:60", 0, false},
+		{"9:05", 0, false},
+		{"09:5", 0, false},
+		{"0905", 0, false},
+		{"09-05", 0, false},
+		{"ab:cd", 0, false},
+		{"09:05:00", 0, false},
+		{" 9:05", 0, false},
+		{"", 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			got, ok := ParseClock(tt.in)
+			if ok != tt.ok || got != tt.want {
+				t.Errorf("ParseClock(%q) = (%d, %v), want (%d, %v)", tt.in, got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+func TestFormatClock(t *testing.T) {
+	for min, want := range map[int]string{0: "00:00", 365: "06:05", 1320: "22:00", 1439: "23:59"} {
+		if got := FormatClock(min); got != want {
+			t.Errorf("FormatClock(%d) = %q, want %q", min, got, want)
+		}
+	}
+}

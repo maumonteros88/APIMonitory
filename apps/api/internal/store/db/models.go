@@ -49,4 +49,7 @@ type Monitor struct {
 	Company             pgtype.Text        `db:"company" json:"company"`
 	AlertsEnabled       bool               `db:"alerts_enabled" json:"alerts_enabled"`
 	ExpectedStatus      pgtype.Int4        `db:"expected_status" json:"expected_status"`
+	AlertsQuietFrom     pgtype.Int2        `db:"alerts_quiet_from" json:"alerts_quiet_from"`
+	AlertsQuietTo       pgtype.Int2        `db:"alerts_quiet_to" json:"alerts_quiet_to"`
+	DownAlertSentAt     pgtype.Timestamptz `db:"down_alert_sent_at" json:"down_alert_sent_at"`
 }

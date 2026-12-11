@@ -27,10 +27,10 @@ import (
 // satisfied by *store.Store; tests use an in-memory fake so they don't
 // depend on Postgres.
 type Store interface {
-	CreateMonitor(ctx context.Context, name, description, url string, labels store.MonitorLabels, alertsEnabled bool, expectedStatus *int) (db.Monitor, error)
+	CreateMonitor(ctx context.Context, name, description, url string, labels store.MonitorLabels, alertsEnabled bool, expectedStatus *int, alertsQuiet *monitor.QuietWindow) (db.Monitor, error)
 	ListMonitors(ctx context.Context) ([]db.Monitor, error)
 	GetMonitor(ctx context.Context, id uuid.UUID) (db.Monitor, error)
-	UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels store.MonitorLabels, alertsEnabled bool, expectedStatus *int) (db.Monitor, error)
+	UpdateMonitorDetails(ctx context.Context, id uuid.UUID, name, description string, labels store.MonitorLabels, alertsEnabled bool, expectedStatus *int, alertsQuiet *monitor.QuietWindow) (db.Monitor, error)
 	AssignServiceCompany(ctx context.Context, service, company string) (int64, error)
 	DeleteMonitor(ctx context.Context, id uuid.UUID) error
 	ListDailyStatsSince(ctx context.Context, id uuid.UUID, since time.Time) ([]db.DailyStat, error)
@@ -170,13 +170,15 @@ type monitorResponse struct {
 	Environment   *string `json:"environment"`
 	AlertsEnabled bool    `json:"alertsEnabled"`
 	// ExpectedStatus is the one HTTP status that counts as up; null means any 2xx.
-	ExpectedStatus *int         `json:"expectedStatus"`
-	Status         string       `json:"status"`
-	Checking       bool         `json:"checking"`
-	LastCheck      *lastCheck   `json:"lastCheck"`
-	Commit         *string      `json:"commit"`
-	UptimePercent  *float64     `json:"uptimePercent"`
-	History        []historyDay `json:"history"`
+	ExpectedStatus *int `json:"expectedStatus"`
+	// AlertsQuiet is the daily window with no Slack alerts; null means none.
+	AlertsQuiet   *quietWindowJSON `json:"alertsQuiet"`
+	Status        string           `json:"status"`
+	Checking      bool             `json:"checking"`
+	LastCheck     *lastCheck       `json:"lastCheck"`
+	Commit        *string          `json:"commit"`
+	UptimePercent *float64         `json:"uptimePercent"`
+	History       []historyDay     `json:"history"`
 }
 
 type lastCheck struct {
@@ -266,6 +268,51 @@ type createMonitorRequest struct {
 	AlertsEnabled *bool `json:"alertsEnabled"`
 	// ExpectedStatus: absent (or null) means any 2xx counts as up.
 	ExpectedStatus *int `json:"expectedStatus"`
+	// AlertsQuiet: absent (or null) means no quiet window.
+	AlertsQuiet *quietWindowJSON `json:"alertsQuiet"`
+}
+
+// quietWindowJSON is a quiet window on the wire: "HH:MM" wall-clock times in
+// the server's timezone.
+type quietWindowJSON struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+const (
+	errQuietFormat = "La franja sin avisos necesita hora de inicio y de fin, con formato HH:MM"
+	errQuietEqual  = "La franja sin avisos no puede empezar y terminar a la misma hora"
+)
+
+// parseQuietWindow validates a quiet window from a request body (nil meaning
+// none). It returns the Spanish message to send with a 400, or "" when the
+// window is valid.
+func parseQuietWindow(q *quietWindowJSON) (*monitor.QuietWindow, string) {
+	if q == nil {
+		return nil, ""
+	}
+	from, okFrom := monitor.ParseClock(q.From)
+	to, okTo := monitor.ParseClock(q.To)
+	if !okFrom || !okTo {
+		return nil, errQuietFormat
+	}
+	w, err := monitor.NewQuietWindow(from, to)
+	if err != nil {
+		return nil, errQuietEqual
+	}
+	return &w, ""
+}
+
+// quietWindowOf returns the stored quiet window as wire JSON, or nil when the
+// monitor has none.
+func quietWindowOf(m db.Monitor) *quietWindowJSON {
+	if !m.AlertsQuietFrom.Valid || !m.AlertsQuietTo.Valid {
+		return nil
+	}
+	return &quietWindowJSON{
+		From: monitor.FormatClock(int(m.AlertsQuietFrom.Int16)),
+		To:   monitor.FormatClock(int(m.AlertsQuietTo.Int16)),
+	}
 }
 
 // errExpectedStatusRange is the 400 message for an expected status that is
@@ -365,7 +412,13 @@ func (a *api) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := a.store.CreateMonitor(r.Context(), name, req.Description, req.URL, labels, alertsEnabled, req.ExpectedStatus)
+	alertsQuiet, msg := parseQuietWindow(req.AlertsQuiet)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+
+	created, err := a.store.CreateMonitor(r.Context(), name, req.Description, req.URL, labels, alertsEnabled, req.ExpectedStatus, alertsQuiet)
 	if err != nil {
 		writeInternalError(w, err)
 		return
@@ -404,6 +457,8 @@ type updateMonitorRequest struct {
 	AlertsEnabled *bool `json:"alertsEnabled"`
 	// ExpectedStatus: absent keeps the stored value, null clears it (any 2xx).
 	ExpectedStatus optionalInt `json:"expectedStatus"`
+	// AlertsQuiet: absent keeps the stored window, null clears it.
+	AlertsQuiet optionalQuietWindow `json:"alertsQuiet"`
 }
 
 // optionalString is a PATCH body field that tells an absent field (Set is
@@ -444,6 +499,26 @@ func (o *optionalInt) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &o.Value)
 }
 
+// optionalQuietWindow is optionalString's counterpart for the quiet window.
+type optionalQuietWindow struct {
+	Set   bool
+	Value *quietWindowJSON
+}
+
+func (o *optionalQuietWindow) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	return json.Unmarshal(data, &o.Value)
+}
+
+// apply returns current when the field was absent, nil when it was null, and
+// the sent value otherwise.
+func (o optionalQuietWindow) apply(current *quietWindowJSON) *quietWindowJSON {
+	if !o.Set {
+		return current
+	}
+	return o.Value
+}
+
 // apply returns current when the field was absent, nil when it was null, and
 // the sent value otherwise.
 func (o optionalInt) apply(current *int) *int {
@@ -455,9 +530,8 @@ func (o optionalInt) apply(current *int) *int {
 
 // handleUpdateMonitor renames a monitor, changes its description and sets
 // any of its labels (service, company, kind, environment) and its expected
-// status present in the body; a field absent from the body keeps its stored
-// value. Its URL is deliberately
-// not editable here (see Store.UpdateMonitorDetails).
+// status and quiet window present in the body; a field absent from the body
+// keeps its stored value. Its URL is deliberately not editable here (see Store.UpdateMonitorDetails).
 func (a *api) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseMonitorID(w, r)
 	if !ok {
@@ -511,7 +585,13 @@ func (a *api) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m, err := a.store.UpdateMonitorDetails(r.Context(), id, name, req.Description, labels, alertsEnabled, expectedStatus)
+	alertsQuiet, msg := parseQuietWindow(req.AlertsQuiet.apply(quietWindowOf(current)))
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+
+	m, err := a.store.UpdateMonitorDetails(r.Context(), id, name, req.Description, labels, alertsEnabled, expectedStatus, alertsQuiet)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "El monitor no existe")
@@ -674,6 +754,7 @@ func buildMonitorResponseFromStats(m db.Monitor, days int, today time.Time, stat
 		Checking:    checking,
 	}
 	resp.AlertsEnabled = m.AlertsEnabled
+	resp.AlertsQuiet = quietWindowOf(m)
 	if m.ExpectedStatus.Valid {
 		v := int(m.ExpectedStatus.Int32)
 		resp.ExpectedStatus = &v

@@ -1,6 +1,6 @@
 -- name: CreateMonitor :one
-insert into monitors (name, description, url, service, company, kind, environment, alerts_enabled, expected_status)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+insert into monitors (name, description, url, service, company, kind, environment, alerts_enabled, expected_status, alerts_quiet_from, alerts_quiet_to)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 returning *;
 
 -- name: ListMonitors :many
@@ -24,7 +24,9 @@ set name = $2,
     kind = $6,
     environment = $7,
     alerts_enabled = $8,
-    expected_status = $9
+    expected_status = $9,
+    alerts_quiet_from = $10,
+    alerts_quiet_to = $11
 where id = $1
 returning *;
 
@@ -43,3 +45,13 @@ set status = $2,
     last_error_kind = $7,
     last_commit = $8
 where id = $1;
+
+-- name: MarkDownAlertSent :execrows
+update monitors
+set down_alert_sent_at = $2
+where id = $1;
+
+-- name: ClearDownAlertSent :execrows
+update monitors
+set down_alert_sent_at = null
+where id = $1 and down_alert_sent_at is not null;
