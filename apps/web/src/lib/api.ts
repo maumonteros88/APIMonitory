@@ -34,6 +34,13 @@ export interface IncidentsResponse {
  * expectedStatus). */
 export type MonitorKind = 'front' | 'api';
 
+/** A daily window with no Slack alerts, "HH:MM" wall-clock times in the
+ * server's timezone. It may cross midnight (22:00 to 06:00). */
+export interface AlertsQuiet {
+	from: string;
+	to: string;
+}
+
 export type Environment = 'dev' | 'qa' | 'prepro' | 'prod';
 
 export interface Monitor {
@@ -51,6 +58,8 @@ export interface Monitor {
 	/** The one HTTP status that counts as up (for services with no health
 	 * endpoint, e.g. 401). Null means any 2xx. */
 	expectedStatus: number | null;
+	/** The daily window with no Slack alerts; null means alerts at any hour. */
+	alertsQuiet: AlertsQuiet | null;
 	status: 'pending' | 'up' | 'degraded' | 'down';
 	checking: boolean;
 	lastCheck: LastCheck | null;
@@ -78,10 +87,12 @@ export interface NewMonitorInput {
 	alertsEnabled?: boolean;
 	/** Left out or null means any 2xx counts as up. */
 	expectedStatus?: number | null;
+	/** Left out or null means alerts at any hour. */
+	alertsQuiet?: AlertsQuiet | null;
 }
 
 /** PATCH body: a label left out keeps its stored value; null clears service,
- * company, environment or expectedStatus (back to any 2xx). */
+ * company, environment, expectedStatus (back to any 2xx) or alertsQuiet. */
 export interface MonitorDetailsInput {
 	name: string;
 	description: string;
@@ -93,6 +104,8 @@ export interface MonitorDetailsInput {
 	alertsEnabled?: boolean;
 	/** Left out keeps the stored value; null clears it. */
 	expectedStatus?: number | null;
+	/** Left out keeps the stored value; null clears it. */
+	alertsQuiet?: AlertsQuiet | null;
 }
 
 export class ApiError extends Error {

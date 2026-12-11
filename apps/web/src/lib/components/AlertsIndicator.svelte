@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Monitor } from '$lib/api';
+	import { alertsLabel, isInQuietHours } from '$lib/quietHours';
 	import Icon from './Icon.svelte';
 
 	// Whether a prod monitor's Slack alerts are on (yellow disc, bell) or off
@@ -13,9 +14,24 @@
 	let {
 		monitor,
 		variant = 'list'
-	}: { monitor: Pick<Monitor, 'environment' | 'alertsEnabled'>; variant?: 'list' | 'board' } = $props();
+	}: { monitor: Pick<Monitor, 'environment' | 'alertsEnabled' | 'alertsQuiet'>; variant?: 'list' | 'board' } =
+		$props();
 
-	const label = $derived(monitor.alertsEnabled ? 'Avisos de Slack activados' : 'Avisos de Slack desactivados');
+	// With a quiet window the disc stays yellow (alerts are on) and the label
+	// names the window. A moon replaces the bell while the browser's clock is
+	// inside it: the server uses its own timezone, so this is only a hint.
+	const QUIET_CLOCK_MS = 30_000;
+	let now = $state(new Date());
+	const quiet = $derived(monitor.alertsEnabled ? monitor.alertsQuiet : null);
+	$effect(() => {
+		if (!quiet) return;
+		now = new Date();
+		const handle = setInterval(() => (now = new Date()), QUIET_CLOCK_MS);
+		return () => clearInterval(handle);
+	});
+	const inQuiet = $derived(quiet !== null && isInQuietHours(quiet, now));
+	const label = $derived(alertsLabel(monitor.alertsEnabled, quiet, inQuiet));
+	const icon = $derived(!monitor.alertsEnabled ? 'notification-off-fill' : inQuiet ? 'moon-line' : 'notification-fill');
 </script>
 
 {#if monitor.environment === 'prod'}
@@ -27,7 +43,7 @@
 		aria-label={label}
 		title={label}
 	>
-		<Icon name={monitor.alertsEnabled ? 'notification-fill' : 'notification-off-fill'} size={12} />
+		<Icon name={icon} size={12} />
 	</span>
 {/if}
 

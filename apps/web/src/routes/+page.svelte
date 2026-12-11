@@ -536,7 +536,8 @@
 					kind: input.kind,
 					environment: input.environment,
 					alertsEnabled: input.alertsEnabled,
-					expectedStatus: input.expectedStatus
+					expectedStatus: input.expectedStatus,
+					alertsQuiet: input.alertsQuiet
 				});
 				monitors = upsertMonitor(monitors, updated);
 			} else {

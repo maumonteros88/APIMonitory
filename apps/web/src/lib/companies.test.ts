@@ -33,6 +33,7 @@ function makeMonitor(
 		environment,
 		alertsEnabled: true,
 		expectedStatus: null,
+		alertsQuiet: null,
 		status: 'up',
 		checking: false,
 		lastCheck: null,

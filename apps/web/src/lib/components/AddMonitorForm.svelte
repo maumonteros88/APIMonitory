@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import type { Environment, Monitor, MonitorKind, NewMonitorInput } from '$lib/api';
+	import type { AlertsQuiet, Environment, Monitor, MonitorKind, NewMonitorInput } from '$lib/api';
 	import { prefillCompany } from '$lib/companies';
 	import { parseExpectedStatus } from '$lib/expectedStatus';
+import { parseQuietHours } from '$lib/quietHours';
 	import Icon from './Icon.svelte';
 
 	// When set, the form edits this monitor instead of creating a new one.
@@ -92,7 +93,16 @@
 	let expectedStatus = $state(initial.monitor?.expectedStatus?.toString() ?? '');
 	let expectedStatusError = $state<string | null>(null);
 
+	// The quiet window is two time inputs ("HH:MM", or empty). It is only
+	// editable while Slack alerts are on; otherwise the stored window is sent
+	// back unchanged, like the alerts flag above.
+	let quietFrom = $state(initial.monitor?.alertsQuiet?.from ?? '');
+	let quietTo = $state(initial.monitor?.alertsQuiet?.to ?? '');
+	let quietError = $state<string | null>(null);
+	const quietVisible = $derived(environment === 'prod' && alertsEnabled);
+
 	let nameInput = $state<HTMLInputElement>();
+	let quietFromInput = $state<HTMLInputElement>();
 	let expectedStatusInput = $state<HTMLInputElement>();
 
 	const title = $derived.by(() => {
@@ -129,6 +139,16 @@
 			expectedStatusInput?.focus();
 			return;
 		}
+		let alertsQuiet: AlertsQuiet | null = initial.monitor?.alertsQuiet ?? null;
+		if (quietVisible) {
+			const quiet = parseQuietHours(quietFrom, quietTo);
+			if (!quiet.ok) {
+				quietError = quiet.error;
+				quietFromInput?.focus();
+				return;
+			}
+			alertsQuiet = quiet.value;
+		}
 		onSubmit({
 			name: name.trim(),
 			url: url.trim(),
@@ -139,7 +159,9 @@
 			environment,
 			alertsEnabled,
 			// null (not left out) so editing a monitor can clear it.
-			expectedStatus: parsed.value
+			expectedStatus: parsed.value,
+			// null (not left out) so editing a monitor can clear it.
+			alertsQuiet
 		});
 	}
 </script>
@@ -245,6 +267,52 @@
 			<input id="{uid}-alerts" type="checkbox" bind:checked={alertsEnabled} />
 			<label for="{uid}-alerts">Avisar a Slack si se cae o se recupera</label>
 		</div>
+		{#if alertsEnabled}
+			<fieldset class="quiet">
+				<legend>Sin avisos entre <span class="optional">(opcional)</span></legend>
+				<div class="quiet-row">
+					<label class="visually-hidden" for="{uid}-quiet-from">Inicio de la franja sin avisos</label>
+					<input
+						id="{uid}-quiet-from"
+						type="time"
+						aria-describedby="{uid}-quiet-help{quietError ? ` ${uid}-quiet-error` : ''}"
+						aria-invalid={quietError ? true : undefined}
+						bind:value={quietFrom}
+						bind:this={quietFromInput}
+						oninput={() => (quietError = null)}
+					/>
+					<span aria-hidden="true">y</span>
+					<label class="visually-hidden" for="{uid}-quiet-to">Fin de la franja sin avisos</label>
+					<input
+						id="{uid}-quiet-to"
+						type="time"
+						aria-describedby="{uid}-quiet-help{quietError ? ` ${uid}-quiet-error` : ''}"
+						aria-invalid={quietError ? true : undefined}
+						bind:value={quietTo}
+						oninput={() => (quietError = null)}
+					/>
+					{#if quietFrom !== '' || quietTo !== ''}
+						<button
+							type="button"
+							class="link-button"
+							onclick={() => {
+								quietFrom = '';
+								quietTo = '';
+								quietError = null;
+							}}
+						>
+							Quitar franja
+						</button>
+					{/if}
+				</div>
+				<span id="{uid}-quiet-help" class="help">
+					Todos los días, hora de Argentina. Si sigue caído al terminar la franja, avisa.
+				</span>
+				{#if quietError}
+					<span id="{uid}-quiet-error" class="field-error" role="alert">{quietError}</span>
+				{/if}
+			</fieldset>
+		{/if}
 	{/if}
 
 	<div class="field">
@@ -460,6 +528,60 @@
 	.field-check label {
 		font-weight: 400;
 		cursor: pointer;
+	}
+
+	.quiet {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		min-width: 0;
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+
+	.quiet legend {
+		padding: 0;
+		margin-bottom: 6px;
+		font-size: 14px;
+		font-weight: 600;
+	}
+
+	.quiet-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+	}
+
+	/* Wide enough for a 12-hour browser locale ("10:00 p. m.") plus the
+	   picker icon. */
+	.quiet-row input {
+		width: 180px;
+	}
+
+	.link-button {
+		border: 0;
+		background: none;
+		padding: 4px;
+		color: var(--primary-500);
+		font: inherit;
+		font-size: 14px;
+		font-weight: 600;
+		cursor: pointer;
+		text-decoration: underline;
+	}
+
+	.visually-hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: -1px;
+		padding: 0;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+		border: 0;
 	}
 
 	input:disabled {

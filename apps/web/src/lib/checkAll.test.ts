@@ -14,6 +14,7 @@ function monitor(id: string, at: string | null, status: Monitor['status'] = 'up'
 		environment: null,
 		alertsEnabled: false,
 		expectedStatus: null,
+		alertsQuiet: null,
 		status,
 		checking: false,
 		lastCheck: at === null ? null : ({ at } as Monitor['lastCheck']),
